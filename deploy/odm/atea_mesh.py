@@ -1434,6 +1434,27 @@ def _drop_covered_fragments(V, F, first_new):
     return F[keep], int(drop.sum()), float(area[drop].sum())
 
 
+def _straighten_only(mesh_path, args=None):
+    """Poisson tinklas: tik viršūnių priglaudimas prie fasadų ir stogų plokštumų (_flatten), be naujų trikampių."""
+    import numpy as np
+    import trimesh
+    try:
+        mesh = trimesh.load(mesh_path, process=False, force="mesh")
+        V2, moved, n, _ = _flatten(mesh)
+        if not moved:
+            log.ODM_INFO("Atea: fasadų lyginimas – plokštumų nerasta, tinklas nekeistas")
+            return
+        if not getattr(args, "optimize_disk_space", False):
+            try:
+                shutil.copy(mesh_path, os.path.join(os.path.dirname(mesh_path), "odm_mesh_be_valymo.ply"))
+            except OSError:
+                pass
+        _save(mesh_path, np.asarray(V2, dtype=np.float64), np.asarray(mesh.faces))
+        log.ODM_INFO("Atea: fasadai išlyginti (tik viršūnės) – %s plokštumų, pataisyta %s viršūnių" % (n, moved))
+    except Exception as e:
+        log.ODM_WARNING("Atea: fasadų lyginimas praleistas (%s)" % str(e))
+
+
 def improve_mesh(mesh_path, args=None):
     """ODM 3D tinklo etapo pabaigoje: plaukiojančių gabalų šalinimas, fasadų lyginimas, didelių skylių fasaduose ir
     mažų skylių užpildymas.
@@ -1442,10 +1463,11 @@ def improve_mesh(mesh_path, args=None):
     import trimesh
     if not io.file_exists(mesh_path):
         return
-    # Grynas ODM (Poisson): tinklas paliekamas toks, kokį sukūrė ODM – fasadų lyginimas ir skylių „membranos“ virš
-    # aikštelių kurdavo pasvirusius lakštus. Valymas – tik Atea OpenMVS tinklui.
+    # Grynas ODM (Poisson): tik fasadų lyginimas – viršūnės priglaudžiamos prie didelių vertikalių plokštumų (stiklo
+    # atspindžių „bangos“). Naujų trikampių nekuriama, todėl lakštų virš aikštelių būti negali; skylių „membranos“,
+    # fasadų pratęsimas ir gabalų šalinimas – tik Atea OpenMVS tinklui.
     if args is not None and getattr(args, "mesh_method", "poisson") != "openmvs":
-        log.ODM_INFO("Atea: tinklo valymas praleidžiamas – grynas ODM tinklas")
+        _straighten_only(mesh_path, args)
         return
     # Originalas palyginimui (programoje galima atidaryti abu PLY ir palyginti)
     if not getattr(args, "optimize_disk_space", False):
