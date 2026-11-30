@@ -739,10 +739,29 @@ def test_openmvs_mesh_passes_roi(tmp_path, monkeypatch):
     assert "roi.txt" not in cmds[1]  # pakartota be srities
 
 
-def test_improve_mesh_skipped_for_plain_odm(tmp_path):
-    """Grynas ODM (Poisson) tinklas nekeičiamas – valymas tik OpenMVS tinklui."""
+def test_improve_mesh_plain_odm_only_straightens(tmp_path):
+    """Grynas ODM (Poisson): tik fasadų viršūnės priglaudžiamos – trikampių nei pridedama, nei šalinama."""
+    rng = np.random.default_rng(1)
+    noise = rng.normal(0, 0.15, 10000)
+    facade = _grid(0, 40, 0, 20, 0.5, lambda x, z: 0.25 * np.sin(x * 1.3) * np.cos(z * 0.9) + noise[int(x * 7 + z * 13) % 10000] * 0.5)
+    blob = trimesh.creation.icosphere(subdivisions=2, radius=1.0)
+    blob.apply_translation([20, -10, 8])  # plaukiojantis gabalas – Poisson tinkle paliekamas
+    mesh = trimesh.util.concatenate([facade, blob])
+    p = str(tmp_path / "odm_mesh.ply")
+    mesh.export(p, encoding="binary")
+    atea_mesh.improve_mesh(p, types.SimpleNamespace(mesh_method="poisson"))
+    out = trimesh.load(p, process=False, force="mesh")
+    assert np.array_equal(np.asarray(out.faces), np.asarray(mesh.faces))
+    nf = len(facade.vertices)
+    V = np.asarray(out.vertices)
+    before = np.abs(facade.vertices[:, 1]).mean()
+    after = np.abs(V[:nf, 1] - np.median(V[:nf, 1])).mean()
+    assert after < before * 0.6, (before, after)
+    assert (tmp_path / "odm_mesh_be_valymo.ply").exists()
+
+
+def test_improve_mesh_plain_odm_bad_file_untouched(tmp_path):
     p = tmp_path / "m.ply"
     p.write_bytes(b"not a mesh")
     atea_mesh.improve_mesh(str(p), types.SimpleNamespace(mesh_method="poisson"))
     assert p.read_bytes() == b"not a mesh"
-    assert not (tmp_path / "odm_mesh_be_valymo.ply").exists()
