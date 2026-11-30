@@ -538,8 +538,9 @@ def _find_planes(S, SN, per, cand_mask, ok_normal, rng, tree, remaining, max_pla
     return out
 
 
-def _flatten(mesh):
-    """Fasadų ir stogų lyginimas. Grąžina (naujos viršūnės, pataisytų viršūnių skaičius, plokštumų skaičius,
+def _flatten(mesh, facade_tol=None, smooth_cos=None):
+    """Fasadų ir stogų lyginimas. facade_tol / smooth_cos – fasadų tolerancija ir aplinkos posūkio riba (numatyta
+    TOL / SMOOTH_COS; Poisson tinklui – didesnės, nes stiklo atspindžių bangos gilesnės). Grąžina (naujos viršūnės, pataisytų viršūnių skaičius, plokštumų skaičius,
     fasadai [(centras, normalė, ašis, u0, u1)])."""
     import numpy as np
     import trimesh
@@ -568,7 +569,7 @@ def _flatten(mesh):
         z0, z1 = _run_extent(Q[:, 2] - c[2])
         if (u1 - u0) * (z1 - z0) < MIN_AREA or z1 - z0 < MIN_HEIGHT:
             continue
-        planes.append((c, n, u, Z, u0 - EDGE, u1 + EDGE, z0 - EDGE, z1 + EDGE, TOL))
+        planes.append((c, n, u, Z, u0 - EDGE, u1 + EDGE, z0 - EDGE, z1 + EDGE, facade_tol or TOL))
     nfac = len(planes)
 
     # Plokšti stogai – tik prie rastų fasadų viršaus (žemė, aikštelės, šaligatviai, automobiliai neliečiami): fasado
@@ -637,7 +638,8 @@ def _flatten(mesh):
             g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-12)
             al = np.abs(g @ n)
             Al[i, idx] = al
-            m[idx[al < SMOOTH_COS]] = False
+            scos = (smooth_cos or SMOOTH_COS) if i < nfac else SMOOTH_COS
+            m[idx[al < scos]] = False
         D[i, m] = d[m]
     hit = ~np.isnan(D)
     cnt = hit.sum(axis=0)
@@ -657,7 +659,8 @@ def _flatten(mesh):
         tol = Tol[k]
         w = np.clip((tol - np.abs(d)) / (tol * (1 - FADE)), 0.0, 1.0)
         # ir kuo labiau aplinka pasisukusi nuo plokštumos (kampo apvalinimo pradžia), tuo silpniau – be laužio
-        w *= np.clip((Al[k, one] - SMOOTH_COS) / (SMOOTH_FULL - SMOOTH_COS), 0.0, 1.0)
+        scos = np.where(k < nfac, smooth_cos or SMOOTH_COS, SMOOTH_COS)
+        w *= np.clip((Al[k, one] - scos) / (SMOOTH_FULL - scos), 0.0, 1.0)
         shift[one[ok]] = -(w * d)[ok, None] * Nm[k[ok]]
         moved_v[one[ok]] = True
 
@@ -1434,13 +1437,18 @@ def _drop_covered_fragments(V, F, first_new):
     return F[keep], int(drop.sum()), float(area[drop].sum())
 
 
+# Poisson tinklas: stiklo atspindžių bangos fasaduose iki ~1 m gylio ir statesnės nei OpenMVS tinkle
+POISSON_TOL = 1.2
+POISSON_SMOOTH_COS = 0.6   # aplinkos paviršius pasisukęs iki ~53° nuo fasado dar ištiesinamas
+
+
 def _straighten_only(mesh_path, args=None):
     """Poisson tinklas: tik viršūnių priglaudimas prie fasadų ir stogų plokštumų (_flatten), be naujų trikampių."""
     import numpy as np
     import trimesh
     try:
         mesh = trimesh.load(mesh_path, process=False, force="mesh")
-        V2, moved, n, _ = _flatten(mesh)
+        V2, moved, n, _ = _flatten(mesh, POISSON_TOL, POISSON_SMOOTH_COS)
         if not moved:
             log.ODM_INFO("Atea: fasadų lyginimas – plokštumų nerasta, tinklas nekeistas")
             return
