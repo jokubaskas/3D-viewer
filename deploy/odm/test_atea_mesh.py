@@ -765,3 +765,22 @@ def test_improve_mesh_plain_odm_bad_file_untouched(tmp_path):
     p.write_bytes(b"not a mesh")
     atea_mesh.improve_mesh(str(p), types.SimpleNamespace(mesh_method="poisson"))
     assert p.read_bytes() == b"not a mesh"
+
+
+def test_plain_odm_straightens_deep_glass_waves(tmp_path):
+    """Poisson tinklas: stiklo atspindžių bangos iki ~0,8 m ištiesinamos, žemė neliečiama."""
+    facade = _grid(0, 40, 0, 24, 0.4, lambda x, z: 0.8 * np.sin(x * 1.1) * np.cos(z * 0.6))
+    G = _ground(-5, 45, -20, 0)
+    mesh = trimesh.util.concatenate([facade, G])
+    p = str(tmp_path / "odm_mesh.ply")
+    mesh.export(p, encoding="binary")
+    nf = len(facade.vertices)
+    before = np.abs(facade.vertices[:, 1] - np.median(facade.vertices[:, 1])).mean()
+    atea_mesh.improve_mesh(p, types.SimpleNamespace(mesh_method="poisson"))
+    V = np.asarray(trimesh.load(p, process=False, force="mesh").vertices)
+    after = np.abs(V[:nf, 1] - np.median(V[:nf, 1])).mean()
+    assert after < before * 0.65, (before, after)
+    # anksčiau (OpenMVS tinklo parametrai) tokios bangos beveik nekeistos
+    V0 = atea_mesh._flatten(mesh)[0]
+    assert np.abs(V0[:nf, 1] - np.median(V0[:nf, 1])).mean() > before * 0.85
+    assert np.allclose(V[nf:], G.vertices, atol=1e-6)
