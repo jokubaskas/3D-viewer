@@ -10,14 +10,14 @@ import pipeline  # noqa: E402
 
 def main(task, start="dense"):
     root = task if os.path.isdir(task) else os.path.join("/engine-data", task)
-    names = [s for s, _ in pipeline.STAGES]
-    if start not in names:
-        sys.exit("Nežinomas etapas %s (galimi: %s)" % (start, ", ".join(names)))
     quality = "high"
     try:
         quality = json.load(open(os.path.join(root, "work", ".done_dataset"))).get("quality", quality)
     except (OSError, ValueError):
         pass
+    names = [s for s, _ in (pipeline.MESHROOM_STAGES if quality == "meshroom" else pipeline.STAGES)]
+    if start not in names:
+        sys.exit("Nežinomas etapas %s (galimi: %s)" % (start, ", ".join(names)))
     # OpenMVS darbo aplankas po tekstūros ištrinamas: tinklą be jo būtų galima kurti tik Poisson (prastesnis) –
     # tada perskaičiuojama nuo gylio žemėlapių
     after = names[names.index("dense") + 1:] if "dense" in names else []

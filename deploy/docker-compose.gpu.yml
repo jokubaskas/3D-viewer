@@ -23,6 +23,8 @@ services:
       - engine-data:/engine-data
       - nodeodm-data:/odm-data:ro
       - splat-data:/data
+      # Meshroom (AliceVision) – atsisiunčiamas pirmą kartą pasirinkus režimą „Meshroom“ (~14 GB), lieka tome
+      - meshroom:/opt/meshroom
     expose:
       - "8000"
     deploy:

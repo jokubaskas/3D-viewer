@@ -107,6 +107,16 @@ server {
     add_header Referrer-Policy strict-origin-when-cross-origin always;
     add_header X-Frame-Options SAMEORIGIN always;
   }
+  # 3D modelis iš realistiško vaizdo (2DGS) – ODM katalogų struktūra splat tome (tik administratoriui)
+  location ~ "^/splat/files/(?<surf_task>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/surface/(?<surf_file>odm_texturing/odm_textured_model_geo\.glb|odm_georeferencing/coords\.txt)$" {
+    auth_request /_auth;
+    alias /splat-data/$surf_task/surface/$surf_file;
+    default_type application/octet-stream;
+    add_header Cache-Control "private, no-cache" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options SAMEORIGIN always;
+  }
   location /splat/ {
     auth_request /_auth;
     rewrite ^/splat/(.*)$ /$1 break;

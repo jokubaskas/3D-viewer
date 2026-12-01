@@ -2,7 +2,7 @@
 import { findLocalServer } from '../local-server.js';
 import { icon } from '../icons.js';
 import { readAllMeta, rtkLabel } from './exif.js';
-import { analyzePhotos, uniqueUploadNames, buildGeoTxt, buildOdmOptions, photoHeight, boundaryPath, hasInlineBoundary, diagnoseFailure, lowerMemoryOptions, estimateRamGB, estimateEngineRamGB, PRESETS, presetLabel, isEnginePreset, engineBase, isEngineUrl, engineOptions, ODM_LEGACY_OPTIONS, dropLegacyOdmOptions, HEIGHT_MODES, ODM_OUTPUTS } from './project.js';
+import { analyzePhotos, uniqueUploadNames, buildGeoTxt, buildOdmOptions, photoHeight, boundaryPath, hasInlineBoundary, diagnoseFailure, lowerMemoryOptions, estimateRamGB, estimateEngineRamGB, PRESETS, presetLabel, isEnginePreset, engineBase, isEngineUrl, engineOptions, enginePresetOf, ODM_LEGACY_OPTIONS, dropLegacyOdmOptions, HEIGHT_MODES, ODM_OUTPUTS } from './project.js';
 import { NodeODM, STATUS } from './nodeodm.js';
 import { splatBase } from '../splat/ui.js';
 import { PhotoPreview } from './preview.js';
@@ -88,6 +88,10 @@ export function createOdmUI(app) {
       splat.jobs = Object.fromEntries((await splatApi('jobs')).map((j) => [j.uuid, j]));
       for (const [uuid, j] of Object.entries(splat.jobs)) {
         const name = projects.find((p) => p.uuid === uuid)?.name || uuid.slice(0, 8);
+        if (surfaceRunning(prev[uuid]?.surface) && j.surface?.state === 'done') {
+          app.toast(t('3D modelis iš realistiško vaizdo „{n}“ paruoštas!', { n: name }), 'info', 8000);
+          notify(t('3D modelis iš realistiško vaizdo „{n}“ paruoštas', { n: name }));
+        } else if (surfaceRunning(prev[uuid]?.surface) && j.surface?.state === 'error') app.toast(t('3D modelis iš realistiško vaizdo „{n}“ nepavyko: {e}', { n: name, e: j.surface.message || '' }), 'error', 10000);
         if (!splatRunning(prev[uuid])) continue;
         if (j.state === 'done') {
           app.toast(t('Realistiškas vaizdas „{n}“ paruoštas!', { n: name }), 'info', 8000);
@@ -113,6 +117,28 @@ export function createOdmUI(app) {
     if (j?.state === 'error') return `<div class="odm-splat small bad">${t('Realistiškas vaizdas nepavyko: {e}', { e: esc(j.message || '') })} <button class="btn btn-sm btn-ghost" data-pact="splat-train">${t('Bandyti dar kartą')}</button></div>`;
     if (j?.has_result) return `<div class="odm-splat small muted">${t('Realistiškas vaizdas paruoštas – rodomas kartu su 3D modeliu')}${j.splats ? ` (${t('{n} splatų', { n: nf(j.splats, 0) })})` : ''}</div>`;
     return '';
+  }
+  // 3D modelis iš realistiško vaizdo (2DGS: plokšti splatai → gyliai → Poisson tinklas → nuotraukų tekstūra)
+  const surfaceRunning = (sf) => sf && ['queued', 'preparing', 'training', 'meshing', 'texturing'].includes(sf.state);
+  const SURFACE_STATE = { queued: 'eilėje', preparing: 'ruošiama', training: 'mokoma', meshing: 'kuriamas tinklas', texturing: 'tekstūra' };
+  function surfaceRow(p) {
+    // Meshroom projektuose nėra ODM / OpenSfM kamerų, iš kurių mokomas realistiškas vaizdas
+    if (!splat.available || p.statusCode !== STATUS.COMPLETED || p.preset === 'orthoOnly' || p.preset === 'meshroom') return '';
+    const sf = splat.jobs[p.uuid]?.surface;
+    if (surfaceRunning(sf)) {
+      const pct = sf.state === 'training' && sf.steps ? Math.round((90 * (sf.step || 0)) / sf.steps) : sf.state === 'meshing' ? 92 : sf.state === 'texturing' ? 96 : 0;
+      const eta = sf.eta ? ` · ${t('liko ~{m} min.', { m: Math.max(1, Math.round(sf.eta / 60)) })}` : '';
+      return `<div class="odm-splat small"><span>${t('3D iš realistiško vaizdo: {s}', { s: esc(t(SURFACE_STATE[sf.state] || sf.state)) })} ${pct} %${eta}</span><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div><button class="btn btn-sm btn-ghost" data-pact="surface-cancel">${t('Atšaukti')}</button></div>`;
+    }
+    if (sf?.state === 'error') return `<div class="odm-splat small bad">${t('3D iš realistiško vaizdo nepavyko: {e}', { e: esc(sf.message || '') })} <button class="btn btn-sm btn-ghost" data-pact="surface-train">${t('Bandyti dar kartą')}</button></div>`;
+    if (sf?.has_result) return `<div class="odm-splat small"><span class="muted">${t('3D modelis iš realistiško vaizdo paruoštas')}${sf.faces ? ` (${t('{n} trikampių', { n: nf(sf.faces, 0) })})` : ''}</span> <button class="btn btn-sm btn-primary" data-pact="surface-model">${icon('cube')}${t('Atidaryti')}</button> <button class="btn btn-sm btn-ghost" data-pact="surface-train">${t('Perdaryti')}</button></div>`;
+    return `<div class="odm-splat small"><button class="btn btn-sm btn-outline" data-pact="surface-train" title="${esc(t('Antras 3D modelis: realistiško vaizdo mokymas plokščiais splatais (2DGS), iš jo – tinklas ir nuotraukų tekstūra. Dažnai geriau atkuria stiklą ir plonas detales. Užtrunka ~1–2 val., vaizdo plokštė tuo metu užimta.'))}">${icon('cube')}${t('Kurti 3D iš realistiško vaizdo')}</button></div>`;
+  }
+  async function surfaceTrain(p) {
+    if (!confirm(t('Kurti 3D modelį iš realistiško vaizdo projektui „{n}“? Užtrunka apie 1–2 val., vaizdo plokštė tuo metu užimta.', { n: p.name }))) return;
+    const st = await splatApi('surface', { uuid: p.uuid });
+    splat.jobs[p.uuid] = { ...(splat.jobs[p.uuid] || { uuid: p.uuid }), surface: st };
+    app.toast(t('3D modelio iš realistiško vaizdo kūrimas pradėtas'), 'info');
   }
   /** Automatinis paleidimas (be klausimo). wait – ODM dar dirba: serveris pradės, kai tik bus baigtas 3D tinklas. */
   async function splatStart(p, wait = false) {
@@ -641,7 +667,7 @@ export function createOdmUI(app) {
     // Serverio užduotis → projektų sąrašas (pvz. perkėlus serverį į kitą kompiuterį ar atidarius kitoje naršyklėje)
     const adopt = (x) => {
       const opt = (n) => (x.options || []).find((o) => o.name === n)?.value;
-      const preset = x.engine === 'atea' ? (opt('quality') === 'fast' ? 'fast' : 'high') : opt('fast-orthophoto') || opt('skip-3dmodel') ? 'orthoOnly' : opt('pc-quality') === 'ultra' ? 'odm' : '';
+      const preset = x.engine === 'atea' ? enginePresetOf(opt('quality')) : opt('fast-orthophoto') || opt('skip-3dmodel') ? 'orthoOnly' : opt('pc-quality') === 'ultra' ? 'odm' : '';
       saveProject({ uuid: x.uuid, name: x.name || x.uuid.slice(0, 8), server: x._server || server.url, created: x.dateCreated || Date.now(), photos: x.imagesCount, preset, ortho: !opt('skip-orthophoto'), status: 'server', statusCode: x.status.code, progress: x.progress });
     };
     box.querySelectorAll('[data-sact]').forEach((b) =>
@@ -685,6 +711,7 @@ export function createOdmUI(app) {
         ${p.statusCode === STATUS.RUNNING ? `<div class="progress"><div class="progress-bar" style="width:${p.progress || 0}%"></div></div>` : ''}
         ${p.statusCode === STATUS.FAILED && (p.diag || p.error) ? `<div class="small bad">${esc(p.diag?.text || p.error)}</div>${p.diag?.line ? `<div class="small muted odm-errline" title="${esc(p.diag.line)}">${esc(p.diag.line)}</div>` : ''}` : ''}
         ${splatRow(p)}
+        ${surfaceRow(p)}
         ${p.retryNote && p.statusCode !== STATUS.FAILED ? `<div class="small muted">${t('Kartojama: {c}', { c: esc(p.retryNote) })}</div>` : ''}
         ${p.statusCode === STATUS.QUEUED && p.status !== 'uploading' ? `<div class="small muted odm-queue-why">${queueWhy(p)}</div>` : ''}
         ${p.pollError ? `<div class="small ${p.pollTemp ? 'warn' : 'bad'}">${t('Nepavyksta gauti būsenos: {e}', { e: esc(p.pollError) })}${p.polledAt ? ` <span class="muted">${t('(paskutinį kartą gauta {d})', { d: esc(new Date(p.polledAt).toLocaleString(locale())) })}</span>` : ''}</div>` : ''}
@@ -730,6 +757,16 @@ export function createOdmUI(app) {
         await openRestart(p, c);
       } else if (act === 'redo') {
         await redo(p, c);
+      } else if (act === 'surface-model') {
+        const sb = splatBase(server.url);
+        if (!sb) throw new Error(t('Realistiško vaizdo paslauga nepasiekiama'));
+        const splatUrl = splat.jobs[uuid]?.has_result ? `${sb}files/${uuid}/scene.spz` : null;
+        await app.openResult({ ...p, name: `${p.name} (2DGS)`, downloadUrl: null, filesUrl: `${sb}files/${uuid}/surface/`, splatUrl }, 'model');
+        close();
+      } else if (act === 'surface-train') {
+        await surfaceTrain(p);
+      } else if (act === 'surface-cancel') {
+        if (confirm(t('Atšaukti 3D modelio iš realistiško vaizdo kūrimą?'))) await splatApi('surface/cancel', { uuid: p.uuid });
       } else if (act === 'splat-train') {
         await splatTrain(p);
       } else if (act === 'splat-cancel') {

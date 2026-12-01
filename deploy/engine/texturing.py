@@ -489,9 +489,10 @@ def write_glb(path, V, F, face_uv, face_page, page_paths):
     scene.export(path, include_normals=True)
 
 
-def import_obj(obj_path, out_prefix, work=None, quality=90, log=print):
-    """Tekstūruotas OBJ (OpenMVS TextureMesh) → tie patys rezultatai kaip texture(): <out_prefix>.obj/.mtl,
-    _map_<n>.jpg lapai, .glb ir work/texture_uv.npz (ortofoto)."""
+def import_obj(obj_path, out_prefix, work=None, quality=90, log=print, transform=None):
+    """Tekstūruotas OBJ (OpenMVS TextureMesh, mvs-texturing, AliceVision) → tie patys rezultatai kaip texture():
+    <out_prefix>.obj/.mtl, _map_<n>.jpg lapai, .glb ir work/texture_uv.npz (ortofoto). transform – 4×4 (Sim3) į
+    vietinį rėmą. UDIM koordinatės (AliceVision: texture_1002 – u ∈ [1, 2]) grąžinamos į [0, 1]."""
     from PIL import Image
     src_dir = os.path.dirname(obj_path)
     V, VT, F, FT, FP = [], [], [], [], []
@@ -529,7 +530,11 @@ def import_obj(obj_path, out_prefix, work=None, quality=90, log=print):
     FP = np.array(FP, np.int32)
     if not len(F) or (FP < 0).any() or any(m not in maps for m in mats):
         raise RuntimeError("Netinkamas tekstūruotas OBJ")
+    if transform is not None:
+        M = np.asarray(transform, np.float64)
+        V = V @ M[:3, :3].T + M[:3, 3]
     uv = VT[np.array(FT)]
+    uv = uv - np.floor(uv.mean(1, keepdims=True))   # UDIM plytelė → [0, 1]
     face_uv = np.stack([uv[..., 0], 1.0 - uv[..., 1]], -1)
     base = os.path.basename(out_prefix)
     out_dir = os.path.dirname(out_prefix)
@@ -538,13 +543,34 @@ def import_obj(obj_path, out_prefix, work=None, quality=90, log=print):
         n = "%s_map_%d.jpg" % (base, i)
         Image.open(os.path.join(src_dir, maps[m])).convert("RGB").save(os.path.join(out_dir, n), quality=quality)
         names.append(n)
-    log("Tekstūra (OpenMVS): %d trikampių, %d lapai" % (len(F), len(names)))
+    log("Tekstūra: %d trikampių, %d lapai" % (len(F), len(names)))
     write_obj(out_prefix, V, F, face_uv, FP, names)
     write_glb(out_prefix + ".glb", V, F, face_uv, FP, [os.path.join(out_dir, n) for n in names])
     if work:
         np.savez(os.path.join(work, "texture_uv.npz"), V=V, F=F, uv=face_uv.astype(np.float32), page=FP,
                  pages=np.array([os.path.join(out_dir, n) for n in names]))
     return len(names)
+
+
+def write_texrecon_scene(cams, scene):
+    """mvs-texturing (texrecon) scenos katalogas: kiekvienai kamerai – nuoroda į nuotrauką ir .cam failas
+    (poslinkis, sukimas; židinys / max(w, h), pikselio santykis, pagrindinis taškas / dydis)."""
+    import shutil
+    shutil.rmtree(scene, ignore_errors=True)
+    os.makedirs(scene)
+    for i, c in enumerate(cams):
+        # Vardai – pagal eilę (texrecon rūšiuoja failus ir ieško nuotraukos po .cam): i-oji kamera = i-asis vaizdas.
+        # texrecon atpažįsta tik .jpg / .jpeg / .png / .tiff plėtinius (ODM ištiesintos nuotraukos – .tif)
+        ext = os.path.splitext(c["path"])[1].lower()
+        ext = {".tif": ".tiff"}.get(ext, ext)
+        base = os.path.join(scene, "v%05d" % i)
+        os.symlink(os.path.abspath(c["path"]), base + (ext if ext in (".jpg", ".jpeg", ".png", ".tiff") else ".jpg"))
+        K, Vm = c["K"], c["viewmat"]
+        m = max(c["width"], c["height"])
+        with open(base + ".cam", "w") as f:
+            f.write(" ".join("%.10f" % v for v in list(Vm[:3, 3]) + list(Vm[:3, :3].ravel())) + "\n")
+            f.write("%.10f 0 0 %.10f %.10f %.10f\n" % (K[0, 0] / m, K[1, 1] / K[0, 0], K[0, 2] / c["width"],
+                                                         K[1, 2] / c["height"]))
 
 
 def seam_level(dense_dir, mesh_ply, out_prefix, work, binary, log=print, run=None, timeout=3600):
@@ -556,19 +582,7 @@ def seam_level(dense_dir, mesh_ply, out_prefix, work, binary, log=print, run=Non
     labels = np.load(os.path.join(work, "texture_labels.npy")).astype(np.int64)
     cams = load_cameras(dense_dir)
     scene = os.path.join(work, "texrecon_scene")
-    shutil.rmtree(scene, ignore_errors=True)
-    os.makedirs(scene)
-    for i, c in enumerate(cams):
-        # Vardai – pagal eilę (texrecon rūšiuoja failus ir ieško nuotraukos po .cam): i-oji kamera = i-asis vaizdas
-        ext = os.path.splitext(c["name"])[1].lower()
-        base = os.path.join(scene, "v%05d" % i)
-        os.symlink(os.path.abspath(c["path"]), base + (ext if ext in (".jpg", ".jpeg", ".png", ".tiff") else ".jpg"))
-        K, Vm = c["K"], c["viewmat"]
-        m = max(c["width"], c["height"])
-        with open(base + ".cam", "w") as f:
-            f.write(" ".join("%.10f" % v for v in list(Vm[:3, 3]) + list(Vm[:3, :3].ravel())) + "\n")
-            f.write("%.10f 0 0 %.10f %.10f %.10f\n" % (K[0, 0] / m, K[1, 1] / K[0, 0], K[0, 2] / c["width"],
-                                                         K[1, 2] / c["height"]))
+    write_texrecon_scene(cams, scene)
     lab = os.path.join(work, "texture_labels.bin")
     (labels + 1).clip(0).astype(np.uint64).tofile(lab)          # 0 – nematomas, i + 1 – i-oji kamera
     out = os.path.join(work, "texrecon")

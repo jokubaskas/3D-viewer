@@ -1,14 +1,14 @@
 // Grynųjų funkcijų testai (node --test): režimai (Atea variklis / ODM „Tik ortofoto“), RAM įvertinimas, koordinatės.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESETS, buildOdmOptions, estimateRamGB, estimateEngineRamGB, diagnoseFailure, lowerMemoryOptions, ODM_STAGES, analyzePhotos, engineBase, isEngineUrl, engineOptions, isEnginePreset, presetLabel, ODM_LEGACY_OPTIONS, dropLegacyOdmOptions } from '../src/odm/project.js';
+import { PRESETS, buildOdmOptions, estimateRamGB, estimateEngineRamGB, diagnoseFailure, lowerMemoryOptions, ODM_STAGES, analyzePhotos, engineBase, isEngineUrl, engineOptions, enginePresetOf, isEnginePreset, presetLabel, ODM_LEGACY_OPTIONS, dropLegacyOdmOptions } from '../src/odm/project.js';
 import { LKS94 } from '../src/geo/tm.js';
 
 const opts = (list) => Object.fromEntries(list.map((o) => [o.name, o.value]));
 
 test('režimai: ODM aukščiausia kokybė ir Tik ortofoto – ODM, Greitas ir Aukšta kokybė – Atea variklis', () => {
-  assert.deepEqual(Object.keys(PRESETS), ['odm', 'fast', 'high', 'orthoOnly']);
-  assert.ok(isEnginePreset('fast') && isEnginePreset('high') && !isEnginePreset('orthoOnly') && !isEnginePreset('odm'));
+  assert.deepEqual(Object.keys(PRESETS), ['odm', 'fast', 'high', 'meshroom', 'orthoOnly']);
+  assert.ok(isEnginePreset('fast') && isEnginePreset('high') && isEnginePreset('meshroom') && !isEnginePreset('orthoOnly') && !isEnginePreset('odm'));
   const o = opts(buildOdmOptions('odm'));
   assert.equal(o['pc-quality'], 'ultra');
   // grynas ODM: be Atea tinklo, dangaus kaukių, nematytų sienelių ir be siūlių lyginimo išjungimo
@@ -16,6 +16,9 @@ test('režimai: ODM aukščiausia kokybė ir Tik ortofoto – ODM, Greitas ir Au
   assert.equal(o['ignore-gsd'], true);
   assert.deepEqual(engineOptions('fast'), [{ name: 'quality', value: 'fast' }]);
   assert.deepEqual(engineOptions('high'), [{ name: 'quality', value: 'high' }]);
+  assert.deepEqual(engineOptions('meshroom'), [{ name: 'quality', value: 'meshroom' }]);
+  assert.equal(enginePresetOf('meshroom'), 'meshroom');
+  assert.equal(enginePresetOf('kita'), 'high');
   assert.equal(presetLabel('standard'), 'Standartinis (ODM)'); // seni projektai sąraše
   assert.equal(presetLabel('nežinomas'), '');
 });
