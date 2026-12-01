@@ -17,9 +17,14 @@ MESHROOM_DIR = os.environ.get("MESHROOM_DIR", "/opt/meshroom")
 MESHROOM_URL = os.environ.get("MESHROOM_URL",
                               "https://zenodo.org/records/16887472/files/Meshroom-2025.1.0-Linux.tar.gz")
 # Parametrai (meshroom_batch --paramOverrides). Tekstūra – PNG (EXR Pillow neperskaito), kaip ODM – 8192 px lapai
+# Detalumas didesnis nei numatytas: tinklas iki 15 mln. taškų (numatyta 5 mln.), tekstūra iš pilnos raiškos nuotraukų.
+# Pakeitus parametrus perskaičiuojami tik paveikti mazgai (gylio žemėlapiai lieka talpykloje)
 PARAM_OVERRIDES = [
     "Texturing:colorMapping.colorMappingFileType=png",
     "Texturing:textureSide=8192",
+    "Texturing:downscale=1",
+    "Meshing:maxPoints=15000000",
+    "MeshFiltering:smoothingIterations=2",
 ]
 
 
@@ -207,3 +212,45 @@ def colored_points(npz_path, spacing, max_points=20_000_000, log=print):
             C[sel] = ortho._sample({0: img}, np.zeros(int(sel.sum()), np.int64), UV[sel])
     log("Taškų debesis iš tekstūruoto tinklo: %d taškų (kas %.2f m)" % (len(P), spacing))
     return P, np.clip(C / 255.0, 0, 1)
+
+
+# 180° posūkiai: tinklo ašys gali būti apverstos kamerų atžvilgiu (AliceVision Alembic / OBJ – y ir z)
+FLIPS = [np.eye(4), np.diag([1.0, -1.0, -1.0, 1.0]), np.diag([-1.0, 1.0, -1.0, 1.0]), np.diag([-1.0, -1.0, 1.0, 1.0])]
+
+
+def read_obj_vertices(obj_path, max_points=200_000):
+    V = []
+    with open(obj_path) as f:
+        for line in f:
+            if line.startswith("v "):
+                V.append(line.split()[1:4])
+    V = np.array(V, np.float64)
+    return V[:: max(1, len(V) // max_points)]
+
+
+def mesh_transform(M, centers_mr, verts_mr):
+    """Tinklo transformacija: M arba M·F (F – 180° posūkis), kuriai tinklas po kameromis ir sutampa su jų plotu:
+    įvertis = tinklo viršūnių po kameromis jų plote dalis + kamerų, po kuriomis yra tinklas, dalis.
+    Grąžina (4×4, F indeksas)."""
+    from scipy.spatial import cKDTree
+    C = transform_points(M, centers_mr)
+    lo, hi = C[:, :2].min(0), C[:, :2].max(0)
+    ext = float(max(hi - lo))
+    pad = 0.05 * ext + 5.0
+    zc = np.median(C[:, 2])
+    best, best_i = -1.0, 0
+    Rn = M[:3, :3] / np.cbrt(abs(np.linalg.det(M[:3, :3])))
+    for i, F in enumerate(FLIPS):
+        if i and abs(Rn[2, i - 1]) > 0.7:   # F_i – 180° apie Meshroom ašį i − 1; jos kryptis vietiniame rėme
+            continue   # posūkis apie vertikalią ašį aukštyn / žemyn nekeičia – neatskiriamas ir netikėtinas
+        V = transform_points(M @ F, verts_mr)
+        below = V[:, 2] < zc - 1.0
+        inside = ((V[:, :2] >= lo - pad) & (V[:, :2] <= hi + pad)).all(1)
+        cover = 0.0
+        if below.any():
+            d, _ = cKDTree(V[below, :2]).query(C[:, :2], k=1)
+            cover = float(np.mean(d < 0.05 * ext + 2.0))
+        score = float(np.mean(inside & below)) + cover
+        if score > best + 0.05:
+            best, best_i = score, i
+    return M @ FLIPS[best_i], best_i
