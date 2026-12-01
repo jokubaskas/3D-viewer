@@ -157,5 +157,6 @@ volumes:
   nodeodm-data:
   splat-data:
   engine-data:
+  meshroom:
   ai-models:
   portal-data:

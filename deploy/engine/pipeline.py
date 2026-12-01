@@ -13,6 +13,8 @@
 #   texture   – nuotraukų tekstūra (mvs-texturing, kaip ODM)
 #   export    – GLB / OBJ / LAZ / coords.txt ODM katalogų struktūra (programa juos atidaro kaip ODM rezultatus)
 #   ortho     – ortofoto, DSM, DTM (GeoTIFF / COG) iš tekstūruoto modelio
+# Režimas „Meshroom“ (MESHROOM_STAGES): po dataset visą fotogrametriją atlieka AliceVision (meshroom.py), tada
+#   mr_import – georeferencija (Sim3 pagal GPS), tekstūruotas modelis ir taškų debesis ODM struktūra; mr_export, ortho.
 # Licencijos: COLMAP / pycolmap – BSD, PoissonRecon – MIT, mvs-texturing – BSD, Open3D – MIT. ODM (AGPL) kodas
 # nenaudojamas – tik jo etapų logika ir parametrai. OpenMVS (AGPL-3.0) – nekeista atskira programa (/opt/openmvs).
 import argparse
@@ -74,11 +76,18 @@ QUALITY = {
         # 4 min., tinklas dar ilgiau, o ~5 cm tinklui ir matavimams tiek nereikia
         "point_spacing": 0.04, "ortho_gsd": 0.0, "page_size": 8192,  # ortofoto 0 – pagal nuotraukų GSD
     },
+    # Meshroom (AliceVision 2025.1, MPL-2.0): visas grafas su numatytais parametrais (photogrammetry.mg)
+    "meshroom": {
+        "label": "Meshroom (AliceVision)",
+        "point_spacing": 0.04, "ortho_gsd": 0.0,
+    },
 }
 
 STAGES = [("dataset", 2), ("features", 7), ("matching", 7), ("sfm", 12), ("georef", 1), ("undistort", 3), ("dense", 30),
           ("fusion", 5), ("filter", 2), ("mesh", 7), ("texture", 11), ("export", 5), ("ortho", 8)]
-STAGE_LABELS = {"dataset": "nuotraukų nuskaitymas", "features": "požymių paieška", "matching": "nuotraukų porų derinimas",
+MESHROOM_STAGES = [("dataset", 1), ("meshroom", 82), ("mr_import", 8), ("mr_export", 3), ("ortho", 6)]
+STAGE_LABELS = {"meshroom": "Meshroom (AliceVision): kameros, gyliai, tinklas, tekstūra",
+                "mr_import": "georeferencija ir rezultatų įrašymas", "mr_export": "taškų debesis (LAZ)","dataset": "nuotraukų nuskaitymas", "features": "požymių paieška", "matching": "nuotraukų porų derinimas",
                 "sfm": "kamerų padėtys (SfM)", "georef": "georeferencija", "undistort": "nuotraukų ištiesinimas",
                 "dense": "gylio žemėlapiai ir tankus debesis", "fusion": "tankus taškų debesis", "filter": "taškų debesies valymas",
                 "mesh": "3D tinklas", "texture": "tekstūra", "export": "rezultatų įrašymas", "ortho": "ortofoto ir DSM / DTM"}
@@ -153,11 +162,15 @@ class Pipeline:
         except (OSError, ValueError):
             return False
 
+    def stages(self):
+        return MESHROOM_STAGES if self.q["name"] == "meshroom" else STAGES
+
     def run(self, until=None):
-        total = sum(w for _, w in STAGES)
+        stages = self.stages()
+        total = sum(w for _, w in stages)
         acc = 0
         t_all = time.time()
-        for stage, w in STAGES:
+        for stage, w in stages:
             self.check_cancel()
             if self.done(stage):
                 self.log("Etapas „%s“ jau atliktas – praleidžiamas" % STAGE_LABELS[stage])
@@ -673,7 +686,8 @@ class Pipeline:
         import re
         import select
         self.log("$ " + " ".join(os.path.basename(a) if i == 0 else a for i, a in enumerate(args)))
-        pr = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # Atskira procesų grupė: atšaukiant sustabdomi ir programos vaikiniai procesai (Meshroom → aliceVision_*)
+        pr = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         fd, buf, last = pr.stdout.fileno(), b"", 0.0
 
         def emit(raw):
@@ -700,7 +714,10 @@ class Pipeline:
             emit(buf)
         finally:
             if pr.poll() is None:
-                pr.kill()
+                try:
+                    os.killpg(pr.pid, 9)
+                except OSError:
+                    pr.kill()
             pr.wait()
             pr.stdout.close()
         if pr.returncode != 0:
@@ -972,9 +989,67 @@ class Pipeline:
         if frame is None:
             self.log("Be georeferencijos ortofoto nekuriamas")
             return
-        gsd = self.q["ortho_gsd"] or ortho.estimate_gsd(self.dense_dir)
+        gsd_file = os.path.join(self.work, "meshroom_gsd.json")
+        if self.q["ortho_gsd"]:
+            gsd = self.q["ortho_gsd"]
+        elif self.q["name"] == "meshroom" and os.path.isfile(gsd_file):
+            gsd = json.load(open(gsd_file))["gsd"]
+        else:
+            gsd = ortho.estimate_gsd(self.dense_dir)
         ortho.make(self.out("odm_texturing", "odm_textured_model_geo.obj"), self.dir, frame, gsd,
                    boundary=self._extra_file("*.geojson"), log=self.log)
+
+
+    # ---------------------------------------------------------------- Meshroom (AliceVision)
+    def stage_meshroom(self):
+        import meshroom
+        batch = meshroom.ensure_installed(log=self.log, check_cancel=self.check_cancel)
+        # AliceVision talpykla išlieka: nutraukus ar perdarant tęsiama nuo paskutinio baigto mazgo
+        self._run_tool(meshroom.batch_command(batch, self.images, os.path.join(self.work, "meshroom")),
+                       quiet=("%", "ETA", "Progress"))
+
+    def stage_mr_import(self):
+        import meshroom
+        import texturing
+        cache = os.path.join(self.work, "meshroom")
+        sfm = meshroom.node_output(cache, "StructureFromMotion", "cameras.sfm")
+        obj = meshroom.node_output(cache, "Texturing", "texturedMesh.obj")
+        if not sfm or not obj:
+            raise RuntimeError("Meshroom rezultatų nerasta (cameras.sfm / texturedMesh.obj)")
+        cams = meshroom.read_cameras(sfm)
+        self.log("Meshroom: kamerų su padėtimi %d iš %d nuotraukų" % (len(cams), len(self._photos())))
+        frame = self._load_frame()
+        M = np.eye(4)
+        if frame is not None:
+            photos = {p["name"]: p for p in self._photos()}
+            pairs = [(c["center"], frame.to_local(*photos[n]["gps"])) for n, c in cams.items()
+                     if n in photos and photos[n].get("gps")]
+            if len(pairs) >= 3:
+                M, err, n = meshroom.align_to_gps([a for a, _ in pairs], [b for _, b in pairs])
+                self.log("Georeferencija pagal GPS: %d kamerų, paklaida mediana %.2f m, mastelis %.4f"
+                         % (n, err, float(np.cbrt(np.linalg.det(M[:3, :3])))))
+            else:
+                self.log("Dėmesio: per mažai kamerų su GPS (%d) – modelis be georeferencijos" % len(pairs))
+        json.dump(M.tolist(), open(os.path.join(self.work, "meshroom_sim3.json"), "w"))
+        texturing.import_obj(obj, self.out("odm_texturing", "odm_textured_model_geo"), work=self.work, log=self.log,
+                             transform=M)
+        d = np.load(os.path.join(self.work, "texture_uv.npz"))
+        ground = float(np.percentile(d["V"][:, 2], 10))
+        gsd = meshroom.estimate_gsd(cams, M, ground)
+        json.dump({"gsd": gsd}, open(os.path.join(self.work, "meshroom_gsd.json"), "w"))
+        P, C = meshroom.colored_points(os.path.join(self.work, "texture_uv.npz"), self.q["point_spacing"], log=self.log)
+        import open3d as o3d
+        pc = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(P))
+        pc.colors = o3d.utility.Vector3dVector(C.astype(np.float64))
+        o3d.io.write_point_cloud(self.out("odm_filterpoints", "point_cloud.ply"), pc, write_ascii=False)
+
+    def stage_mr_export(self):
+        import export
+        frame = self._load_frame()
+        if frame is not None:
+            frame.save(self.out("odm_georeferencing", "coords.txt"))
+        export.laz(self.out("odm_filterpoints", "point_cloud.ply"),
+                   self.out("odm_georeferencing", "odm_georeferenced_model.laz"), frame, log=self.log)
 
 
 def main():

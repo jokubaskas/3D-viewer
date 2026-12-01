@@ -6,8 +6,10 @@
 #                 info, options, task/new/init|upload|commit, task/<uuid>/info|output|download/all.zip,
 #                 task/list, task/cancel|remove|restart
 #   /health, /jobs, /train, /cancel, /delete – realistiškas vaizdas (splatai)
+#   /surface, /surface/cancel – 3D modelis iš realistiško vaizdo (2DGS, surface.py)
 # Duomenys: /engine-data/<uuid>/ – projektai (images/, work/, odm_* rezultatai – ODM katalogų struktūra);
-#           /data/<uuid>/ – splatai (scene.spz, scene.ply, meta.json); /odm-data – seni ODM projektai (tik skaityti).
+#           /data/<uuid>/ – splatai (scene.spz, scene.ply, meta.json); /data/<uuid>/surface/ – 3D modelis iš
+#           realistiško vaizdo (ODM katalogų struktūra); /odm-data – seni ODM projektai (tik skaityti).
 import io
 import json
 import os
@@ -106,7 +108,7 @@ class Jobs:
             with self.lock:
                 self.cur = {"kind": kind, "uuid": uuid, "p": None, "started": time.time()}
             try:
-                p = (start_pipeline if kind == "pipeline" else start_splat)(uuid, args)
+                p = STARTERS[kind](uuid, args)
             except Exception as e:  # netikėta klaida paleidžiant
                 _fail(kind, uuid, str(e))
                 p = None
@@ -118,7 +120,7 @@ class Jobs:
                 self.cur["p"] = p
             code = p.wait()
             try:
-                (finish_pipeline if kind == "pipeline" else finish_splat)(uuid, code, args)
+                FINISHERS[kind](uuid, code, args)
             finally:
                 with self.lock:
                     self.cur = None
@@ -130,6 +132,8 @@ JOBS = Jobs()
 def _fail(kind, uuid, msg):
     if kind == "pipeline":
         _update_task(uuid, status=FAILED, errorMessage=msg)
+    elif kind == "surface":
+        _write_surface_status(uuid, state="error", message=msg)
     else:
         _write_splat_status(uuid, state="error", message=msg)
 
@@ -170,7 +174,7 @@ def _opt(t, name, default=None):
 
 def _quality(t):
     q = str(_opt(t, "quality", "high"))
-    return q if q in ("fast", "high") else "high"
+    return q if q in ("fast", "high", "meshroom") else "high"
 
 
 def start_pipeline(uuid, args):
@@ -280,8 +284,8 @@ def odm_info():
 
 @app.get("/nodeodm/options")
 def odm_options():
-    return [{"name": "quality", "type": "enum", "value": "high", "domain": ["fast", "high"],
-             "help": "fast – greitas; high – aukšta kokybė ir realistiškas vaizdas"}]
+    return [{"name": "quality", "type": "enum", "value": "high", "domain": ["fast", "high", "meshroom"],
+             "help": "fast – greitas; high – aukšta kokybė ir realistiškas vaizdas; meshroom – AliceVision (Meshroom)"}]
 
 
 @app.post("/nodeodm/task/new/init")
@@ -534,13 +538,22 @@ def start_splat(uuid, args):
     task = _source_dir(uuid)
     out = os.path.join(DATA, uuid)
     steps = max(1000, min(100000, int(args.get("steps", SPLAT_STEPS_HIGH))))
-    shutil.rmtree(out, ignore_errors=True)
-    os.makedirs(out)
+    _clear_splat(out)
     _write_splat_status(uuid, state="preparing", step=0, steps=steps, message="Paleidžiama", started=time.time(),
                         auto=bool(args.get("auto")))
     log = open(os.path.join(out, "train.log"), "w")
     return subprocess.Popen([sys.executable, os.path.join(HERE, "train.py"), "--task-dir", task, "--out-dir", out,
                              "--steps", str(steps)], stdout=log, stderr=subprocess.STDOUT, cwd=HERE)
+
+
+def _clear_splat(out):
+    """Ankstesnio realistiško vaizdo failai pašalinami; 3D modelis iš jo (surface/) – atskiras rezultatas, paliekamas."""
+    os.makedirs(out, exist_ok=True)
+    for n in os.listdir(out):
+        if n == "surface":
+            continue
+        p = os.path.join(out, n)
+        shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
 
 
 def finish_splat(uuid, code, args):
@@ -582,7 +595,10 @@ def jobs():
         for d in sorted(os.listdir(DATA)):
             if UUID.match(d):
                 st = _splat_status(d)
-                if st:
+                sf = _surface_status(d)
+                if st or sf:
+                    st = st or {"uuid": d, "state": None, "has_result": False}
+                    st["surface"] = sf
                     out.append(st)
     return out
 
@@ -700,9 +716,106 @@ def cancel(r: UuidReq):
 @app.post("/delete")
 def delete(r: UuidReq):
     _check(r.uuid)
-    if JOBS.running(r.uuid, "splat"):
+    if JOBS.running(r.uuid, "splat") or JOBS.running(r.uuid, "surface"):
         raise HTTPException(409, "Pirma atšaukite mokymą")
     _stop_waiter(r.uuid)
     JOBS.drop(r.uuid, "splat")
+    JOBS.drop(r.uuid, "surface")
     shutil.rmtree(os.path.join(DATA, r.uuid), ignore_errors=True)
+    return {"ok": True}
+
+
+# ================================================================ 3D modelis iš realistiško vaizdo (2DGS)
+SURFACE_STEPS = 30000
+
+
+def _surface_dir(uuid):
+    return os.path.join(DATA, uuid, "surface")
+
+
+def _write_surface_status(uuid, **kw):
+    out = _surface_dir(uuid)
+    os.makedirs(out, exist_ok=True)
+    p = os.path.join(out, "status.json")
+    try:
+        cur = json.load(open(p))
+    except (OSError, ValueError):
+        cur = {}
+    cur.update(kw)
+    with open(p + ".tmp", "w") as f:
+        json.dump(cur, f)
+    os.replace(p + ".tmp", p)
+
+
+def _surface_status(uuid):
+    d = _surface_dir(uuid)
+    try:
+        st = json.load(open(os.path.join(d, "status.json")))
+    except (OSError, ValueError):
+        return None
+    if st.get("state") in ("preparing", "training", "meshing", "texturing") and not JOBS.running(uuid, "surface"):
+        if JOBS.queued(uuid, "surface"):
+            st["state"] = "queued"
+        else:
+            st["state"] = "error"
+            st["message"] = "Nutrūko (paslauga perkrauta arba pritrūko atminties)"
+    st["has_result"] = os.path.isfile(os.path.join(d, "odm_texturing", "odm_textured_model_geo.glb"))
+    return st
+
+
+def start_surface(uuid, args):
+    task = _source_dir(uuid)
+    out = _surface_dir(uuid)
+    steps = max(1000, min(100000, int(args.get("steps", SURFACE_STEPS))))
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    _write_surface_status(uuid, state="preparing", step=0, steps=steps, message="Paleidžiama", started=time.time())
+    log = open(os.path.join(out, "surface.log"), "w")
+    return subprocess.Popen([sys.executable, os.path.join(HERE, "surface.py"), "--task-dir", task, "--out-dir", out,
+                             "--steps", str(steps)], stdout=log, stderr=subprocess.STDOUT, cwd=HERE)
+
+
+def finish_surface(uuid, code, args):
+    st = _surface_status(uuid) or {}
+    if code != 0 and st.get("state") not in ("done", "cancelled", "error"):
+        cancelled = os.path.exists(os.path.join(_surface_dir(uuid), "cancel"))
+        _write_surface_status(uuid, state="cancelled" if cancelled else "error",
+                              message="Atšaukta" if cancelled else "Nutrūko (kodas %s)" % code)
+
+
+STARTERS = {"pipeline": start_pipeline, "splat": start_splat, "surface": start_surface}
+FINISHERS = {"pipeline": finish_pipeline, "splat": finish_splat, "surface": finish_surface}
+
+
+class SurfaceReq(BaseModel):
+    uuid: str
+    steps: int = SURFACE_STEPS
+
+
+@app.post("/surface")
+def surface(r: SurfaceReq):
+    _check(r.uuid)
+    task = _source_dir(r.uuid)
+    if not os.path.isfile(os.path.join(task, "opensfm", "undistorted", "reconstruction.json")):
+        raise HTTPException(400, "Projekte nėra ištiesintų nuotraukų ir kamerų (ar projektas baigtas?)")
+    if not os.path.isfile(os.path.join(task, "odm_filterpoints", "point_cloud.ply")):
+        raise HTTPException(400, "Projekte nėra taškų debesies (odm_filterpoints)")
+    if JOBS.running(r.uuid, "surface") or JOBS.queued(r.uuid, "surface"):
+        raise HTTPException(409, "Šio projekto 3D modelis iš realistiško vaizdo jau kuriamas")
+    _write_surface_status(r.uuid, state="preparing", step=0, steps=r.steps, message="Eilėje", started=time.time())
+    JOBS.add("surface", r.uuid, {"steps": r.steps})
+    return _surface_status(r.uuid)
+
+
+@app.post("/surface/cancel")
+def surface_cancel(r: UuidReq):
+    _check(r.uuid)
+    out = _surface_dir(r.uuid)
+    if os.path.isdir(out):
+        open(os.path.join(out, "cancel"), "w").close()
+    JOBS.drop(r.uuid, "surface")
+    JOBS.stop(r.uuid, "surface")
+    st = _surface_status(r.uuid)
+    if st and st.get("state") != "done":
+        _write_surface_status(r.uuid, state="cancelled", message="Atšaukta")
     return {"ok": True}

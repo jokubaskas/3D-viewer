@@ -958,6 +958,7 @@ const odmUI = createOdmUI({
       };
       // Pirmiausia – tik reikalingi failai tiesiai iš serverio (dešimtys MB vietoj kelių GB all.zip)
       let files = await fetchDirect(project.filesUrl, kind === 'points' ? DIRECT_POINTS : DIRECT_MODEL, progress);
+      if (!files && !project.downloadUrl) throw new Error(tr('Archyve nerastas 3D modelis'));
       if (!files) files = await extractFromZipUrl(project.downloadUrl, kind === 'points' ? WANT_POINTS : WANT_MODEL_GLB, progress);
       if (kind !== 'points' && !files.some((f) => /\.glb$/i.test(f.name))) files = await extractFromZipUrl(project.downloadUrl, WANT_MODEL, progress);
       if (!files.some((f) => /\.(obj|glb|laz|las)$/i.test(f.name))) throw new Error(tr(kind === 'points' ? 'Archyve nerasta taškų debesies' : 'Archyve nerastas 3D modelis'));
