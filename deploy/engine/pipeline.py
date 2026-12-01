@@ -158,9 +158,22 @@ class Pipeline:
 
     def done(self, stage):
         try:
-            return json.load(open(self._done_path(stage))).get("quality") == self.q["name"]
+            ok = json.load(open(self._done_path(stage))).get("quality") == self.q["name"]
         except (OSError, ValueError):
             return False
+        if ok and stage == "meshroom" and not self._meshroom_results():
+            # Pažymėta baigta, bet rezultatų nėra (pvz. senesnė versija juos rašė į /tmp, o konteineris perkrautas) –
+            # Meshroom paleidžiamas iš naujo (jau atlikti mazgai talpykloje praleidžiami)
+            self.log("Meshroom rezultatų nerasta – Meshroom etapas kartojamas")
+            return False
+        return ok
+
+    def _meshroom_results(self):
+        import meshroom
+        cache = meshroom.cache_dirs(os.path.join(self.work, "meshroom"))
+        sfm = meshroom.node_output(cache, "StructureFromMotion", "cameras.sfm")
+        obj = meshroom.node_output(cache, "Texturing", "texturedMesh.obj")
+        return (sfm, obj) if sfm and obj else None
 
     def stages(self):
         return MESHROOM_STAGES if self.q["name"] == "meshroom" else STAGES
@@ -1013,11 +1026,10 @@ class Pipeline:
     def stage_mr_import(self):
         import meshroom
         import texturing
-        cache = meshroom.cache_dirs(os.path.join(self.work, "meshroom"))
-        sfm = meshroom.node_output(cache, "StructureFromMotion", "cameras.sfm")
-        obj = meshroom.node_output(cache, "Texturing", "texturedMesh.obj")
-        if not sfm or not obj:
+        res = self._meshroom_results()
+        if not res:
             raise RuntimeError("Meshroom rezultatų nerasta (cameras.sfm / texturedMesh.obj)")
+        sfm, obj = res
         cams = meshroom.read_cameras(sfm)
         self.log("Meshroom: kamerų su padėtimi %d iš %d nuotraukų" % (len(cams), len(self._photos())))
         frame = self._load_frame()
