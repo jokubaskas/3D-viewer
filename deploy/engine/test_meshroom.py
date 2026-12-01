@@ -217,3 +217,20 @@ def test_pipeline_meshroom_import_and_export(tmp_path):
     p.stage_mr_export()
     assert (task / "odm_georeferencing" / "coords.txt").is_file()
     assert (task / "odm_georeferencing" / "odm_georeferenced_model.laz").stat().st_size > 100
+
+
+def test_meshroom_done_requires_results(tmp_path):
+    """Meshroom pažymėtas baigtu, bet rezultatų nėra – etapas kartojamas; kiti etapai – pagal žymę."""
+    pytest.importorskip("pyproj")
+    import pipeline
+    task = tmp_path / "task"
+    (task / "images").mkdir(parents=True)
+    p = pipeline.Pipeline(str(task), "meshroom", log=lambda m: None)
+    for st in ("meshroom", "dataset"):
+        json.dump({"quality": "meshroom"}, open(p._done_path(st), "w"))
+    assert p.done("dataset") and not p.done("meshroom")
+    for node, f in (("StructureFromMotion", "cameras.sfm"), ("Texturing", "texturedMesh.obj")):
+        d = task / "work" / "meshroom" / "MeshroomCache" / node / "u"
+        d.mkdir(parents=True)
+        (d / f).write_text("x")
+    assert p.done("meshroom")
