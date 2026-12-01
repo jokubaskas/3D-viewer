@@ -80,11 +80,15 @@ def test_node_output_latest(tmp_path):
         os.utime(f, (t, t))
     assert meshroom.node_output(str(tmp_path), "Texturing", "texturedMesh.obj").endswith("bbb/texturedMesh.obj")
     assert meshroom.node_output(str(tmp_path), "Meshing", "mesh.obj") is None
+    # pirmas aplankas be rezultatų – ieškoma kitame
+    assert meshroom.node_output([str(tmp_path / "nera"), str(tmp_path)], "Texturing", "texturedMesh.obj").endswith("bbb/texturedMesh.obj")
 
 
 def test_batch_command():
     cmd = meshroom.batch_command("/opt/meshroom/M/meshroom_batch", "/t/images", "/t/work/meshroom")
-    assert cmd[:7] == ["/opt/meshroom/M/meshroom_batch", "-i", "/t/images", "-p", "photogrammetry", "--cache", "/t/work/meshroom"]
+    assert cmd[:7] == ["/opt/meshroom/M/meshroom_batch", "-i", "/t/images", "-p", "photogrammetry", "--save", "/t/work/meshroom/project.mg"]
+    assert "--cache" not in cmd
+    assert meshroom.cache_dirs("/t/work/meshroom")[0] == "/t/work/meshroom/MeshroomCache"
     assert "Texturing:colorMapping.colorMappingFileType=png" in cmd
 
 
@@ -186,10 +190,10 @@ def test_pipeline_meshroom_import_and_export(tmp_path):
         sfm["views"].append({"viewId": str(i), "poseId": str(i), "intrinsicId": "1", "path": "/in/DJI_%04d.JPG" % i})
         sfm["poses"].append({"poseId": str(i), "pose": {"transform": {"rotation": ["1", "0", "0", "0", "1", "0", "0", "0", "1"],
                                                                          "center": [str(v) for v in c]}}})
-    d = work / "meshroom" / "StructureFromMotion" / "u1"
+    d = work / "meshroom" / "MeshroomCache" / "StructureFromMotion" / "u1"
     d.mkdir(parents=True)
     (d / "cameras.sfm").write_text(json.dumps(sfm))
-    t = work / "meshroom" / "Texturing" / "u2"
+    t = work / "meshroom" / "MeshroomCache" / "Texturing" / "u2"
     t.mkdir(parents=True)
     Image.new("RGB", (32, 32), (200, 100, 50)).save(t / "texture_1001.png")
     (t / "texturedMesh.mtl").write_text("newmtl TextureAtlas_1001\nmap_Kd texture_1001.png\n")

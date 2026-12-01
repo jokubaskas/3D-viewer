@@ -1005,13 +1005,15 @@ class Pipeline:
         import meshroom
         batch = meshroom.ensure_installed(log=self.log, check_cancel=self.check_cancel)
         # AliceVision talpykla išlieka: nutraukus ar perdarant tęsiama nuo paskutinio baigto mazgo
-        self._run_tool(meshroom.batch_command(batch, self.images, os.path.join(self.work, "meshroom")),
+        proj = os.path.join(self.work, "meshroom")
+        os.makedirs(proj, exist_ok=True)
+        self._run_tool(meshroom.batch_command(batch, self.images, proj),
                        quiet=("%", "ETA", "Progress"))
 
     def stage_mr_import(self):
         import meshroom
         import texturing
-        cache = os.path.join(self.work, "meshroom")
+        cache = meshroom.cache_dirs(os.path.join(self.work, "meshroom"))
         sfm = meshroom.node_output(cache, "StructureFromMotion", "cameras.sfm")
         obj = meshroom.node_output(cache, "Texturing", "texturedMesh.obj")
         if not sfm or not obj:
