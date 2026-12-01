@@ -81,14 +81,26 @@ def ensure_installed(root=MESHROOM_DIR, url=MESHROOM_URL, log=print, check_cance
     return p
 
 
-def batch_command(batch, images, cache, pipeline="photogrammetry", overrides=PARAM_OVERRIDES):
-    return [batch, "-i", images, "-p", pipeline, "--cache", cache, "--paramOverrides", *overrides]
+def batch_command(batch, images, project_dir, pipeline="photogrammetry", overrides=PARAM_OVERRIDES):
+    """meshroom_batch komanda. Projektas išsaugomas <project_dir>/project.mg, o talpykla – šalia jo
+    (<project_dir>/MeshroomCache). Be --save meshroom_batch 2025.1 grafą įrašo į laikiną failą ir talpyklą perkelia į
+    /tmp/MeshroomCache (konteinerio viduje – dingsta perkrovus), net jei nurodytas --cache."""
+    return [batch, "-i", images, "-p", pipeline, "--save", os.path.join(project_dir, "project.mg"),
+            "--paramOverrides", *overrides]
 
 
-def node_output(cache, node, name):
-    """Naujausias AliceVision mazgo rezultatas: <cache>/<node>/<uid>/<name>."""
-    m = sorted(glob.glob(os.path.join(cache, node, "*", name)), key=os.path.getmtime)
-    return m[-1] if m else None
+def cache_dirs(project_dir):
+    """Kur ieškoti AliceVision rezultatų: projekto talpykla, ankstesnis --cache išdėstymas, laikinas /tmp."""
+    return [os.path.join(project_dir, "MeshroomCache"), project_dir, "/tmp/MeshroomCache"]
+
+
+def node_output(caches, node, name):
+    """Naujausias AliceVision mazgo rezultatas: <cache>/<node>/<uid>/<name> (pirmame aplanke, kuriame yra)."""
+    for cache in ([caches] if isinstance(caches, str) else caches):
+        m = sorted(glob.glob(os.path.join(cache, node, "*", name)), key=os.path.getmtime)
+        if m:
+            return m[-1]
+    return None
 
 
 # ---------------------------------------------------------------- kameros ir georeferencija
