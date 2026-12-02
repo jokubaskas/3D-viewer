@@ -1044,14 +1044,24 @@ class Pipeline:
                          % (n, err, float(np.cbrt(np.linalg.det(M[:3, :3])))))
             else:
                 self.log("Dėmesio: per mažai kamerų su GPS (%d) – modelis be georeferencijos" % len(pairs))
-        # Tinklo ašys gali skirtis nuo kamerų (apverstas modelis) – parenkama kryptis, kai tinklas po kameromis
-        Mm, flip = meshroom.mesh_transform(M, np.array([c["center"] for c in cams.values()]),
-                                           meshroom.read_obj_vertices(obj))
-        if flip:
-            self.log("Meshroom tinklo ašys apverstos kamerų atžvilgiu – pataisyta (%d)" % flip)
-        json.dump({"cameras": M.tolist(), "mesh": Mm.tolist()}, open(os.path.join(self.work, "meshroom_sim3.json"), "w"))
-        texturing.import_obj(obj, self.out("odm_texturing", "odm_textured_model_geo"), work=self.work, log=self.log,
-                             transform=Mm)
+        prefix = self.out("odm_texturing", "odm_textured_model_geo")
+        texturing.import_obj(obj, prefix, work=self.work, log=self.log, transform=M)
+        # Tinklo ašys gali skirtis nuo kamerų rėmo (modelis būdavo aukštyn kojom): tekstūruoto tinklo taškai
+        # projektuojami į nuotraukas ir parenkamas ašių variantas, kurio vaizdas sutampa su nuotraukomis
+        try:
+            Pl, Cl = meshroom.colored_points(os.path.join(self.work, "texture_uv.npz"), 1.0, max_points=200_000,
+                                             log=lambda m: None)
+            A, score, _rows = meshroom.choose_mesh_frame(meshroom.transform_points(np.linalg.inv(M), Pl), Cl, cams,
+                                                         log=self.log)
+        except Exception as e:  # pragma: no cover
+            self.log("Tinklo ašių patikra nepavyko (%s) – paliekama kaip yra" % e)
+            A = np.eye(4)
+        if not np.allclose(A, np.eye(4)):
+            texturing.import_obj(obj, prefix, work=self.work, log=self.log, transform=M @ A)
+        json.dump({"cameras": M.tolist(), "mesh": (M @ A).tolist()}, open(os.path.join(self.work, "meshroom_sim3.json"), "w"))
+        z = np.load(os.path.join(self.work, "texture_uv.npz"))["V"][:, 2]
+        if meshroom.ground_at_bottom(z) < 0:
+            self.log("Dėmesio: modelis gali būti apverstas (daugiausia paviršiaus viršuje)")
         d = np.load(os.path.join(self.work, "texture_uv.npz"))
         ground = float(np.percentile(d["V"][:, 2], 10))
         gsd = meshroom.estimate_gsd(cams, M, ground)

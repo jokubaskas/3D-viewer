@@ -530,10 +530,13 @@ def import_obj(obj_path, out_prefix, work=None, quality=90, log=print, transform
     FP = np.array(FP, np.int32)
     if not len(F) or (FP < 0).any() or any(m not in maps for m in mats):
         raise RuntimeError("Netinkamas tekstūruotas OBJ")
+    FT = np.array(FT, np.int64)
     if transform is not None:
         M = np.asarray(transform, np.float64)
         V = V @ M[:3, :3].T + M[:3, 3]
-    uv = VT[np.array(FT)]
+        if np.linalg.det(M[:3, :3]) < 0:   # veidrodinis atvaizdas – trikampių kryptis apverčiama (normalės į išorę)
+            F, FT = F[:, ::-1].copy(), FT[:, ::-1].copy()
+    uv = VT[FT]
     uv = uv - np.floor(uv.mean(1, keepdims=True))   # UDIM plytelė → [0, 1]
     face_uv = np.stack([uv[..., 0], 1.0 - uv[..., 1]], -1)
     base = os.path.basename(out_prefix)
