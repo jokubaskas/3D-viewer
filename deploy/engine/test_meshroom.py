@@ -234,3 +234,24 @@ def test_meshroom_done_requires_results(tmp_path):
         d.mkdir(parents=True)
         (d / f).write_text("x")
     assert p.done("meshroom")
+
+
+@pytest.mark.parametrize("flip", [0, 1, 2, 3])
+def test_mesh_transform_detects_flipped_axes(flip):
+    """Tinklas Meshroom rėme apverstas kamerų atžvilgiu (pvz. y, z) – parenkamas posūkis, kad būtų po kameromis."""
+    rng = np.random.default_rng(2)
+    L = np.c_[rng.uniform(0, 80, (40, 2)), np.full(40, 60.0)]                          # kameros 60 m aukštyje
+    ground = np.c_[rng.uniform(-5, 85, (3000, 2)), rng.uniform(0, 8, 3000)]           # žemė ir pastatai
+    ground[:, 0] += 15                                                                 # ne simetriška
+    R = _rot(0, 180) @ _rot(2, 30) / 20.0
+    to_mr = lambda P: (np.asarray(P) - [40, 40, 0]) @ R.T  # noqa: E731
+    F = meshroom.FLIPS[flip]
+    verts = to_mr(ground) @ F[:3, :3].T            # F = F⁻¹ (180° posūkis)
+    M, _, _ = meshroom.align_to_gps(to_mr(L), L)
+    Mm, i = meshroom.mesh_transform(M, to_mr(L), verts)
+    Rn = M[:3, :3] / np.cbrt(np.linalg.det(M[:3, :3]))
+    if flip and abs(Rn[2, flip - 1]) > 0.7:   # posūkis apie vertikalią ašį – netikrinamas
+        assert i != flip
+        return
+    assert i == flip
+    assert np.allclose(meshroom.transform_points(Mm, verts), ground, atol=1e-6)

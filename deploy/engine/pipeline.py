@@ -1044,9 +1044,14 @@ class Pipeline:
                          % (n, err, float(np.cbrt(np.linalg.det(M[:3, :3])))))
             else:
                 self.log("Dėmesio: per mažai kamerų su GPS (%d) – modelis be georeferencijos" % len(pairs))
-        json.dump(M.tolist(), open(os.path.join(self.work, "meshroom_sim3.json"), "w"))
+        # Tinklo ašys gali skirtis nuo kamerų (apverstas modelis) – parenkama kryptis, kai tinklas po kameromis
+        Mm, flip = meshroom.mesh_transform(M, np.array([c["center"] for c in cams.values()]),
+                                           meshroom.read_obj_vertices(obj))
+        if flip:
+            self.log("Meshroom tinklo ašys apverstos kamerų atžvilgiu – pataisyta (%d)" % flip)
+        json.dump({"cameras": M.tolist(), "mesh": Mm.tolist()}, open(os.path.join(self.work, "meshroom_sim3.json"), "w"))
         texturing.import_obj(obj, self.out("odm_texturing", "odm_textured_model_geo"), work=self.work, log=self.log,
-                             transform=M)
+                             transform=Mm)
         d = np.load(os.path.join(self.work, "texture_uv.npz"))
         ground = float(np.percentile(d["V"][:, 2], 10))
         gsd = meshroom.estimate_gsd(cams, M, ground)
