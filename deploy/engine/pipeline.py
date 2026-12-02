@@ -1056,8 +1056,22 @@ class Pipeline:
         except Exception as e:  # pragma: no cover
             self.log("Tinklo ašių patikra nepavyko (%s) – paliekama kaip yra" % e)
             A = np.eye(4)
-        if not np.allclose(A, np.eye(4)):
-            texturing.import_obj(obj, prefix, work=self.work, log=self.log, transform=M @ A)
+        # Stiklo fasadų „bangos“ (atspindžių triukšmas gylio žemėlapiuose) išlyginamos išilgai aukštų – kaip Atea
+        # tinklui: aukštų juostos ir atbrailos lieka, horizontalios bangos dingsta. Keičiamos tik viršūnės – tekstūra lieka
+        def straighten(V):
+            import mesh as meshmod
+            try:
+                sample = V[:: max(1, len(V) // 3_000_000)]
+                planes = meshmod.wall_planes(sample, log=self.log)
+                if not planes:
+                    return V
+                V2, n = meshmod.regularize_facades(V, planes)
+                self.log("Fasadai išlyginti: %d viršūnių %d sienose" % (n, len(planes)))
+                return V2
+            except Exception as e:  # pragma: no cover
+                self.log("Fasadų lyginimas nepavyko (%s) – paliekama kaip yra" % e)
+                return V
+        texturing.import_obj(obj, prefix, work=self.work, log=self.log, transform=M @ A, vertex_fn=straighten)
         json.dump({"cameras": M.tolist(), "mesh": (M @ A).tolist()}, open(os.path.join(self.work, "meshroom_sim3.json"), "w"))
         z = np.load(os.path.join(self.work, "texture_uv.npz"))["V"][:, 2]
         if meshroom.ground_at_bottom(z) < 0:
