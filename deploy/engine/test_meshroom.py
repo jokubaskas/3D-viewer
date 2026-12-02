@@ -236,22 +236,81 @@ def test_meshroom_done_requires_results(tmp_path):
     assert p.done("meshroom")
 
 
-@pytest.mark.parametrize("flip", [0, 1, 2, 3])
-def test_mesh_transform_detects_flipped_axes(flip):
-    """Tinklas Meshroom rėme apverstas kamerų atžvilgiu (pvz. y, z) – parenkamas posūkis, kad būtų po kameromis."""
-    rng = np.random.default_rng(2)
-    L = np.c_[rng.uniform(0, 80, (40, 2)), np.full(40, 60.0)]                          # kameros 60 m aukštyje
-    ground = np.c_[rng.uniform(-5, 85, (3000, 2)), rng.uniform(0, 8, 3000)]           # žemė ir pastatai
-    ground[:, 0] += 15                                                                 # ne simetriška
-    R = _rot(0, 180) @ _rot(2, 30) / 20.0
-    to_mr = lambda P: (np.asarray(P) - [40, 40, 0]) @ R.T  # noqa: E731
-    F = meshroom.FLIPS[flip]
-    verts = to_mr(ground) @ F[:3, :3].T            # F = F⁻¹ (180° posūkis)
-    M, _, _ = meshroom.align_to_gps(to_mr(L), L)
-    Mm, i = meshroom.mesh_transform(M, to_mr(L), verts)
-    Rn = M[:3, :3] / np.cbrt(np.linalg.det(M[:3, :3]))
-    if flip and abs(Rn[2, flip - 1]) > 0.7:   # posūkis apie vertikalią ašį – netikrinamas
-        assert i != flip
-        return
-    assert i == flip
-    assert np.allclose(meshroom.transform_points(Mm, verts), ground, atol=1e-6)
+def _scene(rng):
+    """Žemė (z ≈ 0, 100 × 100 m) ir 30 m pastatas (stogas + sienos) 40–60 m plote."""
+    g = np.c_[rng.uniform(0, 100, (6000, 2)), rng.normal(0, 0.1, 6000)]
+    top = np.c_[rng.uniform(40, 60, (600, 2)), np.full(600, 30.0)]
+    t = rng.uniform(40, 60, 800)
+    h = rng.uniform(0, 30, 800)
+    walls = np.c_[np.where(np.arange(800) % 2, t, np.where(np.arange(800) % 4 < 2, 40.0, 60.0)),
+                  np.where(np.arange(800) % 2, np.where(np.arange(800) % 4 < 2, 40.0, 60.0), t), h]
+    g = g[~((g[:, 0] > 40) & (g[:, 0] < 60) & (g[:, 1] > 40) & (g[:, 1] < 60))]
+    return np.concatenate([g, top, walls])
+
+
+def _look_down_R(yaw, tilt=0.0):
+    """Pasaulis → kamera (z pirmyn, y žemyn): kamera žiūri žemyn, pasukta apie vertikalę ir pakreipta."""
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    R0 = np.array([[cy, sy, 0], [sy, -cy, 0], [0, 0, -1.0]])
+    return _rot(0, tilt) @ R0
+
+
+@pytest.mark.parametrize("k_true", [0, 1, 3, 4, 6])
+def test_choose_mesh_frame_by_photos(tmp_path, k_true):
+    """Meshroom tinklas kitame ašių rėme nei kameros: atkuriama pataisa pagal nuotraukų spalvas."""
+    from PIL import Image
+    rng = np.random.default_rng(3)
+    scene = _scene(rng)
+    cells = np.floor(scene[:, :2] / 4.0).astype(int)
+    palette = rng.uniform(0, 1, (40, 40, 3))
+    colors = palette[cells[:, 0] % 40, cells[:, 1] % 40] * (0.6 + 0.4 * (scene[:, 2:3] > 1))
+    dense = np.concatenate([scene + rng.normal(0, 0.15, scene.shape) for _ in range(6)])
+    dcol = np.tile(colors, (6, 1))
+    W, H, fmm, smm = 400, 300, 10.0, 13.2
+    f = fmm / smm * W
+    cams = {}
+    for i, (x, y) in enumerate([(20, 20), (50, 50), (80, 30), (30, 80), (70, 75), (50, 20)]):
+        R = _look_down_R(0.4 * i, tilt=(15 if i % 2 else 0))
+        C = np.array([x, y, 90.0])
+        X = (dense - C) @ R.T
+        z = X[:, 2]
+        u = (f * X[:, 0] / z + W / 2).astype(int)
+        v = (f * X[:, 1] / z + H / 2).astype(int)
+        ok = (z > 0) & (u >= 0) & (u < W) & (v >= 0) & (v < H)
+        img = np.zeros((H, W, 3))
+        order = np.argsort(-z[ok])
+        img[v[ok][order], u[ok][order]] = dcol[ok][order]
+        path = tmp_path / ("c%d.png" % i)
+        Image.fromarray((img * 255).astype(np.uint8)).save(path)
+        cams["c%d" % i] = {"center": C, "rotation": R, "path": str(path), "width": W, "height": H,
+                           "focal_mm": fmm, "sensor_mm": smm}
+    S = meshroom.SIGNS[k_true]
+    c0 = np.median(scene, 0)
+    given = (scene - c0) @ S.T + c0            # tinklas „kitame“ rėme (S = S⁻¹)
+    A, score, rows = meshroom.choose_mesh_frame(given, colors, cams, log=lambda m: None)
+    assert rows and score > 0.5
+    assert np.allclose(meshroom.transform_points(A, given), scene, atol=1e-6)
+
+
+def test_ground_at_bottom():
+    z = _scene(np.random.default_rng(0))[:, 2]
+    assert meshroom.ground_at_bottom(z) > 0 and meshroom.ground_at_bottom(-z) < 0
+
+
+def test_import_obj_mirror_flips_winding(tmp_path):
+    """Veidrodinė transformacija apverčia trikampių kryptį, kad normalės liktų į išorę."""
+    from PIL import Image
+    import texturing
+    Image.new("RGB", (8, 8)).save(tmp_path / "t.png")
+    (tmp_path / "m.mtl").write_text("newmtl a\nmap_Kd t.png\n")
+    (tmp_path / "m.obj").write_text("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl a\nf 1/1 2/2 3/3\n")
+    out = tmp_path / "o"
+    out.mkdir()
+    texturing.import_obj(str(tmp_path / "m.obj"), str(out / "x"), work=str(tmp_path), log=lambda m: None,
+                         transform=np.diag([1.0, 1.0, -1.0, 1.0]))
+    d = np.load(tmp_path / "texture_uv.npz")
+    V, F = d["V"], d["F"]
+    n = np.cross(V[F[0, 1]] - V[F[0, 0]], V[F[0, 2]] - V[F[0, 0]])
+    assert n[2] < 0                                   # pradinė normalė +z → veidrodyje −z (kaip ir paviršius)
+    for k in range(3):                                # UV liko prie tų pačių viršūnių
+        assert np.allclose(d["uv"][0, k], [V[F[0, k], 0], 1 - V[F[0, k], 1]])

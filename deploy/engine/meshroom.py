@@ -123,7 +123,9 @@ def read_cameras(sfm_path):
         out[os.path.basename(v["path"])] = {
             "center": np.array([float(x) for x in t["center"]]),
             "rotation": np.array([float(x) for x in t["rotation"]]).reshape(3, 3),
+            "path": v["path"],
             "width": int(i.get("width", v.get("width", 0)) or 0),
+            "height": int(i.get("height", v.get("height", 0)) or 0),
             "focal_mm": float(i.get("focalLength", 0) or 0),
             "sensor_mm": float(i.get("sensorWidth", 0) or 0),
         }
@@ -214,43 +216,84 @@ def colored_points(npz_path, spacing, max_points=20_000_000, log=print):
     return P, np.clip(C / 255.0, 0, 1)
 
 
-# 180° posūkiai: tinklo ašys gali būti apverstos kamerų atžvilgiu (AliceVision Alembic / OBJ – y ir z)
-FLIPS = [np.eye(4), np.diag([1.0, -1.0, -1.0, 1.0]), np.diag([-1.0, 1.0, -1.0, 1.0]), np.diag([-1.0, -1.0, 1.0, 1.0])]
+# Ašių ženklų variantai (Meshroom tinklo rėmas gali skirtis nuo cameras.sfm rėmo): 4 posūkiai ir 4 veidrodžiai
+SIGNS = [np.diag(d) for d in ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1),
+                               (1, 1, -1), (1, -1, 1), (-1, 1, 1), (-1, -1, -1))]
 
 
-def read_obj_vertices(obj_path, max_points=200_000):
-    V = []
-    with open(obj_path) as f:
-        for line in f:
-            if line.startswith("v "):
-                V.append(line.split()[1:4])
-    V = np.array(V, np.float64)
-    return V[:: max(1, len(V) // max_points)]
+def ground_at_bottom(z):
+    """Aerofotografijoje daugiausia ploto – žemė: aukščių mediana arti apačios, pastatai kyšo į viršų (apverstame
+    tinkle – atvirkščiai). Grąžina > 0, kai tinklas atsuktas teisingai."""
+    lo, med, hi = np.percentile(z, [2, 50, 98])
+    return float((hi - med) - (med - lo))
 
 
-def mesh_transform(M, centers_mr, verts_mr):
-    """Tinklo transformacija: M arba M·F (F – 180° posūkis), kuriai tinklas po kameromis ir sutampa su jų plotu:
-    įvertis = tinklo viršūnių po kameromis jų plote dalis + kamerų, po kuriomis yra tinklas, dalis.
-    Grąžina (4×4, F indeksas)."""
-    from scipy.spatial import cKDTree
-    C = transform_points(M, centers_mr)
-    lo, hi = C[:, :2].min(0), C[:, :2].max(0)
-    ext = float(max(hi - lo))
-    pad = 0.05 * ext + 5.0
-    zc = np.median(C[:, 2])
-    best, best_i = -1.0, 0
-    Rn = M[:3, :3] / np.cbrt(abs(np.linalg.det(M[:3, :3])))
-    for i, F in enumerate(FLIPS):
-        if i and abs(Rn[2, i - 1]) > 0.7:   # F_i – 180° apie Meshroom ašį i − 1; jos kryptis vietiniame rėme
-            continue   # posūkis apie vertikalią ašį aukštyn / žemyn nekeičia – neatskiriamas ir netikėtinas
-        V = transform_points(M @ F, verts_mr)
-        below = V[:, 2] < zc - 1.0
-        inside = ((V[:, :2] >= lo - pad) & (V[:, :2] <= hi + pad)).all(1)
-        cover = 0.0
-        if below.any():
-            d, _ = cKDTree(V[below, :2]).query(C[:, :2], k=1)
-            cover = float(np.mean(d < 0.05 * ext + 2.0))
-        score = float(np.mean(inside & below)) + cover
-        if score > best + 0.05:
-            best, best_i = score, i
-    return M @ FLIPS[best_i], best_i
+def sign_affine(S, center):
+    """4×4: x → center + S (x − center)."""
+    A = np.eye(4)
+    A[:3, :3] = S
+    A[:3, 3] = center - S @ center
+    return A
+
+
+def _gray(img):
+    return img[..., 0] * 0.299 + img[..., 1] * 0.587 + img[..., 2] * 0.114
+
+
+def photo_score(P, gray_pts, cam, img_gray, scale, rows):
+    """Spalvų koreliacija tarp tinklo taškų (Meshroom rėme) ir nuotraukos, projektuojant per kamerą.
+    rows – sukimo matrica pasaulis → kamera (kitaip – kamera → pasaulis). None – per mažai matomų taškų."""
+    R = cam["rotation"] if rows else cam["rotation"].T
+    X = (P - cam["center"]) @ R.T
+    z = X[:, 2]
+    f = cam["focal_mm"] / cam["sensor_mm"] * cam["width"] * scale
+    H, W = img_gray.shape
+    ok = z > 1e-6
+    u = f * X[ok, 0] / z[ok] + W / 2.0
+    v = f * X[ok, 1] / z[ok] + H / 2.0
+    inside = (u >= 0) & (u < W - 1) & (v >= 0) & (v < H - 1)
+    if inside.sum() < 200:
+        return None
+    a = img_gray[v[inside].astype(int), u[inside].astype(int)]
+    b = gray_pts[ok][inside]
+    if a.std() < 1e-6 or b.std() < 1e-6:
+        return None
+    return float(np.corrcoef(a, b)[0, 1])
+
+
+def choose_mesh_frame(P_mr, colors, cams, n_cams=12, max_w=1000, log=print, load=None):
+    """Tinklo ašių ženklai Meshroom kamerų atžvilgiu: tekstūruoto tinklo taškai projektuojami į kelias nuotraukas,
+    parenkamas variantas (8 ženklų deriniai × 2 sukimo konvencijos) su didžiausia spalvų koreliacija.
+    Grąžina (4×4 tinklo pataisa Meshroom rėme, įvertis, kamerų sukimo konvencija rows)."""
+    from PIL import Image
+    load = load or (lambda p: Image.open(p).convert("RGB"))
+    usable = [c for c in cams.values() if c["focal_mm"] > 0 and c["sensor_mm"] > 0 and c["width"] > 0
+              and os.path.isfile(c["path"])]
+    if not usable or len(P_mr) < 1000:
+        return np.eye(4), None, True
+    pick = [usable[i] for i in np.linspace(0, len(usable) - 1, min(n_cams, len(usable))).astype(int)]
+    imgs = []
+    for c in pick:
+        im = load(c["path"])
+        sc = min(1.0, max_w / im.size[0])
+        if sc < 1.0:
+            im = im.resize((round(im.size[0] * sc), round(im.size[1] * sc)))
+        imgs.append((_gray(np.asarray(im, np.float32) / 255.0), im.size[0] / c["width"]))
+    gray_pts = _gray(np.asarray(colors, np.float32))
+    center = np.median(P_mr, 0)
+    best = (-2.0, 0, True)
+    scores = []
+    for k, S in enumerate(SIGNS):
+        A = sign_affine(S, center)
+        Pk = transform_points(A, P_mr)
+        for rows in (True, False):
+            sc = [photo_score(Pk, gray_pts, c, g, s, rows) for c, (g, s) in zip(pick, imgs)]
+            sc = [x for x in sc if x is not None]
+            m = float(np.mean(sc)) if len(sc) >= max(2, len(pick) // 3) else -1.0
+            scores.append((k, rows, m))
+            if m > best[0] + 1e-3:
+                best = (m, k, rows)
+    log("Meshroom tinklo ašys: variantas %d (%s), koreliacija %.2f; tapatus – %.2f" % (
+        best[1], "eilutės" if best[2] else "stulpeliai", best[0],
+        max(m for k, r, m in scores if k == 0)))
+    return sign_affine(SIGNS[best[1]], center), best[0], best[2]
