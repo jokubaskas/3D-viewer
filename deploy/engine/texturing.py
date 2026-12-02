@@ -489,7 +489,7 @@ def write_glb(path, V, F, face_uv, face_page, page_paths):
     scene.export(path, include_normals=True)
 
 
-def import_obj(obj_path, out_prefix, work=None, quality=90, log=print, transform=None):
+def import_obj(obj_path, out_prefix, work=None, quality=90, log=print, transform=None, vertex_fn=None):
     """Tekstūruotas OBJ (OpenMVS TextureMesh, mvs-texturing, AliceVision) → tie patys rezultatai kaip texture():
     <out_prefix>.obj/.mtl, _map_<n>.jpg lapai, .glb ir work/texture_uv.npz (ortofoto). transform – 4×4 (Sim3) į
     vietinį rėmą. UDIM koordinatės (AliceVision: texture_1002 – u ∈ [1, 2]) grąžinamos į [0, 1]."""
@@ -536,6 +536,8 @@ def import_obj(obj_path, out_prefix, work=None, quality=90, log=print, transform
         V = V @ M[:3, :3].T + M[:3, 3]
         if np.linalg.det(M[:3, :3]) < 0:   # veidrodinis atvaizdas – trikampių kryptis apverčiama (normalės į išorę)
             F, FT = F[:, ::-1].copy(), FT[:, ::-1].copy()
+    if vertex_fn is not None:   # viršūnių pataisa (pvz. fasadų lyginimas) – UV nesikeičia
+        V = vertex_fn(V)
     uv = VT[FT]
     uv = uv - np.floor(uv.mean(1, keepdims=True))   # UDIM plytelė → [0, 1]
     face_uv = np.stack([uv[..., 0], 1.0 - uv[..., 1]], -1)

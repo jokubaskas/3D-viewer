@@ -366,13 +366,18 @@ def wall_planes(points, voxel=0.1, dist=0.15, min_pts=1500, max_planes=30, above
         (a, b, c, d), inl = rest.segment_plane(distance_threshold=dist, ransac_n=3, num_iterations=3000)
         if len(inl) < min_pts:
             break
-        Q = np.asarray(rest.points)[inl]
-        rest = rest.select_by_index(inl, invert=True)
         n = np.array([a, b, c])
         if abs(n[2]) > 0.05:
+            rest = rest.select_by_index(inl, invert=True)
             misses += 1
             continue
         n = np.array([a, b, 0.0]) / np.hypot(a, b)
+        # Banguotas stiklas: RANSAC priskiria tik juostas, kur banga kerta plokštumą (siena suskyla į ruožus ir
+        # išlyginama tik dalis) – sienai priskiriami visi taškai iki 4 × dist nuo plokštumos
+        P = np.asarray(rest.points)
+        inl = np.flatnonzero(np.abs(P @ n - float(np.median(P[inl] @ n))) < 4 * dist)
+        Q = P[inl]
+        rest = rest.select_by_index(inl, invert=True)
         # Tik didžiausia jungi dalis: ta pati plokštuma gali kirsti kelis pastatus (gretimas pastatas – ne ta siena)
         lab = np.asarray(o3d.geometry.PointCloud(o3d.utility.Vector3dVector(Q)).cluster_dbscan(eps=5 * voxel,
                                                                                                min_points=5))

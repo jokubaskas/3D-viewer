@@ -314,3 +314,27 @@ def test_import_obj_mirror_flips_winding(tmp_path):
     assert n[2] < 0                                   # pradinė normalė +z → veidrodyje −z (kaip ir paviršius)
     for k in range(3):                                # UV liko prie tų pačių viršūnių
         assert np.allclose(d["uv"][0, k], [V[F[0, k], 0], 1 - V[F[0, k], 1]])
+
+
+def test_facade_waves_removed():
+    """Stiklo fasado bangos (kinta išilgai sienos) išlyginamos; aukštų atbraila (kinta su aukščiu) lieka."""
+    pytest.importorskip("open3d")
+    import mesh as meshmod
+    rng = np.random.default_rng(0)
+    gy, gz = np.meshgrid(np.arange(0, 40, 0.1), np.arange(0, 30, 0.1))
+    y, z = gy.ravel(), gz.ravel()
+    ledge = np.where((z % 3.0) < 0.3, 0.4, 0.0)                        # aukštų atbrailos
+    wave = 0.25 * np.sin(y * 1.3) + rng.normal(0, 0.02, len(y))       # horizontalios bangos
+    wall = np.c_[50 + ledge + wave, y, z]
+    gx, gyy = np.meshgrid(np.arange(0, 49, 0.1), np.arange(-5, 45, 0.1))   # žemė – daugiausia ploto
+    ground = np.c_[gx.ravel(), gyy.ravel(), np.zeros(gx.size)]
+    V = np.concatenate([ground, wall])
+    planes = meshmod.wall_planes(V, log=lambda m: None)
+    assert planes
+    V2, n = meshmod.regularize_facades(V, planes)
+    w2 = V2[len(ground):]
+    mid = (w2[:, 1] > 8) & (w2[:, 1] < 32) & (w2[:, 2] > 5)
+    resid = w2[mid, 0] - 50 - ledge[mid]
+    assert n > len(wall) * 0.6
+    assert np.std(resid) < 0.5 * np.std(wave[mid])                    # bangos sumažėjo daugiau nei perpus
+    assert np.allclose(V2[: len(ground)], ground)                     # žemė nepakito
