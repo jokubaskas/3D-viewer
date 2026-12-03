@@ -2,7 +2,7 @@
 import { findLocalServer } from '../local-server.js';
 import { icon } from '../icons.js';
 import { readAllMeta, rtkLabel } from './exif.js';
-import { analyzePhotos, uniqueUploadNames, buildGeoTxt, buildOdmOptions, photoHeight, boundaryPath, hasInlineBoundary, diagnoseFailure, lowerMemoryOptions, estimateRamGB, estimateEngineRamGB, PRESETS, presetLabel, isEnginePreset, engineBase, isEngineUrl, engineOptions, enginePresetOf, ODM_LEGACY_OPTIONS, dropLegacyOdmOptions, HEIGHT_MODES, ODM_OUTPUTS } from './project.js';
+import { analyzePhotos, uniqueUploadNames, buildGeoTxt, buildOdmOptions, photoHeight, boundaryPath, hasInlineBoundary, diagnoseFailure, lowerMemoryOptions, estimateRamGB, estimateEngineRamGB, PRESETS, presetLabel, isEnginePreset, isAutoModelPreset, engineBase, isEngineUrl, engineOptions, enginePresetOf, ODM_LEGACY_OPTIONS, dropLegacyOdmOptions, HEIGHT_MODES, ODM_OUTPUTS } from './project.js';
 import { NodeODM, STATUS } from './nodeodm.js';
 import { splatBase } from '../splat/ui.js';
 import { PhotoPreview } from './preview.js';
@@ -120,8 +120,8 @@ export function createOdmUI(app) {
   }
   // Pagrindinis 3D modelis – 2DGS (plokšti splatai → gyliai → Poisson tinklas → nuotraukų tekstūra). Kai jis yra,
   // „3D modelis“ atidaro jį, ODM modelis – atsarginis („ODM modelis“).
-  const surfaceRunning = (sf) => sf && ['queued', 'preparing', 'training', 'meshing', 'texturing'].includes(sf.state);
-  const SURFACE_STATE = { queued: 'eilėje', preparing: 'ruošiama', training: 'mokoma', meshing: 'kuriamas tinklas', texturing: 'tekstūra' };
+  const surfaceRunning = (sf) => sf && ['waiting', 'queued', 'preparing', 'training', 'meshing', 'texturing'].includes(sf.state);
+  const SURFACE_STATE = { waiting: 'laukiama ODM', queued: 'eilėje', preparing: 'ruošiama', training: 'mokoma', meshing: 'kuriamas tinklas', texturing: 'tekstūra' };
   function surfaceRow(p) {
     // Seni Meshroom projektai – be ODM / OpenSfM kamerų
     if (!splat.available || p.statusCode !== STATUS.COMPLETED || p.preset === 'orthoOnly' || p.preset === 'meshroom') return '';
@@ -143,7 +143,9 @@ export function createOdmUI(app) {
   }
   /** Automatinis paleidimas (be klausimo). wait – ODM dar dirba: serveris pradės, kai tik bus baigtas 3D tinklas. */
   async function splatStart(p, wait = false) {
-    splat.jobs[p.uuid] = await splatApi('train', wait ? { uuid: p.uuid, wait_odm: true } : { uuid: p.uuid });
+    // Kartu – pagrindinis 3D modelis (2DGS): serveris jį įtraukia į eilę pirmą, realistišką vaizdą – po jo
+    const body = { uuid: p.uuid, surface: isAutoModelPreset(p.preset), ...(wait ? { wait_odm: true } : {}) };
+    splat.jobs[p.uuid] = await splatApi('train', body);
   }
   async function splatTrain(p) {
     if (!confirm(t('Apmokyti realistišką vaizdą projektui „{n}“ dar kartą? Užtrunka apie 30–90 min., vaizdo plokštė tuo metu užimta.', { n: p.name }))) return;
@@ -216,7 +218,7 @@ export function createOdmUI(app) {
                 <div class="seg" id="odm-preset" style="width:100%">
                   ${Object.entries(PRESETS).map(([k, p]) => `<button data-preset="${k}" class="${k === 'odm' ? 'active' : ''}">${p.label}</button>`).join('')}
                 </div>
-                <span class="muted small" id="odm-preset-desc">${PRESETS.high.desc}</span>
+                <span class="muted small" id="odm-preset-desc">${PRESETS.odm.desc}</span>
               </div>
               <label class="row check"><input type="checkbox" id="odm-onlyfix" /> Naudoti tik RTK FIX nuotraukas</label>
             </div>
@@ -668,7 +670,7 @@ export function createOdmUI(app) {
     // Serverio užduotis → projektų sąrašas (pvz. perkėlus serverį į kitą kompiuterį ar atidarius kitoje naršyklėje)
     const adopt = (x) => {
       const opt = (n) => (x.options || []).find((o) => o.name === n)?.value;
-      const preset = x.engine === 'atea' ? enginePresetOf(opt('quality')) : opt('fast-orthophoto') || opt('skip-3dmodel') ? 'orthoOnly' : opt('pc-quality') === 'ultra' ? 'odm' : '';
+      const preset = x.engine === 'atea' ? enginePresetOf(opt('quality')) : opt('fast-orthophoto') || opt('skip-3dmodel') ? 'orthoOnly' : opt('pc-quality') === 'ultra' ? 'odm' : opt('pc-quality') === 'high' && opt('mesh-octree-depth') === 12 ? 'odmFast' : '';
       saveProject({ uuid: x.uuid, name: x.name || x.uuid.slice(0, 8), server: x._server || server.url, created: x.dateCreated || Date.now(), photos: x.imagesCount, preset, ortho: !opt('skip-orthophoto'), status: 'server', statusCode: x.status.code, progress: x.progress });
     };
     box.querySelectorAll('[data-sact]').forEach((b) =>
@@ -975,7 +977,7 @@ export function createOdmUI(app) {
         // ODM aukščiausia kokybė – realistiškas vaizdas (Gaussian Splatting) iš tų pačių kamerų. Užsakomas jau
         // apdorojant: serveris pradeda mokyti, kai tik ODM baigia 3D tinklą (likę ODM etapai GPU nenaudoja) –
         // ~10 min. anksčiau nei po viso apdorojimo
-        if (p.preset === 'odm' && splat.available && p.statusCode === STATUS.RUNNING && !p._splatEarly) {
+        if (isAutoModelPreset(p.preset) && splat.available && p.statusCode === STATUS.RUNNING && !p._splatEarly) {
           p._splatEarly = true;
           splatStart(p, true).catch(() => {});
         }
@@ -986,7 +988,7 @@ export function createOdmUI(app) {
           const j = splat.jobs[p.uuid];
           const runStart = Date.now() / 1000 - (p.processingTime || 0) / 1000 - 120;
           const fresh = j && (j.started || 0) >= runStart && (splatRunning(j) || j.state === 'done');
-          if (p.preset === 'odm' && splat.available && !fresh) splatStart(p).catch((e) => app.toast(t('Realistiškas vaizdas nepaleistas: {e}', { e: e.message }), 'error', 7000));
+          if (isAutoModelPreset(p.preset) && splat.available && !fresh) splatStart(p).catch((e) => app.toast(t('Realistiškas vaizdas nepaleistas: {e}', { e: e.message }), 'error', 7000));
         }
         if (p.statusCode !== STATUS.RUNNING && p.statusCode !== STATUS.QUEUED) {
           p._splatEarly = false;

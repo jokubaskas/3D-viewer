@@ -562,13 +562,6 @@ def finish_splat(uuid, code, args):
         _write_splat_status(uuid, state="cancelled" if os.path.exists(os.path.join(DATA, uuid, "cancel")) else "error",
                             message="Atšaukta" if os.path.exists(os.path.join(DATA, uuid, "cancel")) else
                             "Mokymas nutrūko (kodas %s)" % code)
-    # Automatinis realistiškas vaizdas (aukščiausia kokybė) – po jo iš karto ir pagrindinis 3D modelis (2DGS)
-    if code == 0 and args.get("auto") and (_splat_status(uuid) or {}).get("state") == "done":
-        if not (JOBS.queued(uuid, "surface") or (_surface_status(uuid) or {}).get("state") in ("preparing", "training",
-                                                                                           "meshing", "texturing")):
-            _write_surface_status(uuid, state="preparing", step=0, steps=SURFACE_STEPS, message="Eilėje",
-                                  started=time.time(), auto=True)
-            JOBS.add("surface", uuid, {"steps": SURFACE_STEPS})
 
 
 def _gpu_name():
@@ -614,6 +607,7 @@ class TrainReq(BaseModel):
     uuid: str
     steps: int = SPLAT_STEPS_HIGH
     wait_odm: bool = False  # ODM dar dirba: pradėti, kai tik baigtas 3D tinklas (toliau ODM GPU nenaudoja)
+    surface: bool = False   # kartu – pagrindinis 3D modelis (2DGS); jis eilėje pirmas, realistiškas vaizdas – po jo
 
 
 # Ankstyvas mokymo pradėjimas: ODM po 3D tinklo dar ~10 min. tekstūruoja, georeferencijuoja, kuria DEM ir
@@ -636,7 +630,16 @@ def _odm_ready(task, since):
         return False
 
 
-def _wait_odm(uuid, steps, since, stop):
+def _queue_surface(uuid):
+    """Pagrindinis 3D modelis (2DGS) į eilę (jei dar nevykdomas ir neeilėje)."""
+    if JOBS.queued(uuid, "surface") or JOBS.running(uuid, "surface"):
+        return
+    _write_surface_status(uuid, state="preparing", step=0, steps=SURFACE_STEPS, message="Eilėje", started=time.time(),
+                          auto=True)
+    JOBS.add("surface", uuid, {"steps": SURFACE_STEPS})
+
+
+def _wait_odm(uuid, steps, since, stop, surface=False):
     task = _source_dir(uuid)
     while not stop.wait(WAIT_POLL):
         if os.path.exists(os.path.join(DATA, uuid, "cancel")):
@@ -646,11 +649,16 @@ def _wait_odm(uuid, steps, since, stop):
                 if WAITERS.get(uuid) is not stop:
                     return
                 WAITERS.pop(uuid, None)
+            # ODM toliau dirba tik procesoriumi (tekstūra, ortofoto) – GPU laisva: pirmiausia 3D modelis, tada vaizdas
+            if surface:
+                _queue_surface(uuid)
             _write_splat_status(uuid, state="preparing", message="Eilėje (ODM baigė 3D tinklą)")
             JOBS.add("splat", uuid, {"steps": steps, "auto": True})
             return
         if time.time() - since > WAIT_MAX:
             _write_splat_status(uuid, state="cancelled", message="ODM nepasiekė 3D tinklo etapo")
+            if surface:
+                _write_surface_status(uuid, state="cancelled", message="ODM nepasiekė 3D tinklo etapo")
             break
     with WAITERS_LOCK:
         if WAITERS.get(uuid) is stop:
@@ -682,10 +690,13 @@ def train(r: TrainReq):
             pass
         _write_splat_status(r.uuid, state="waiting", step=0, steps=r.steps, message="Laukiama, kol ODM baigs 3D tinklą",
                             started=since, auto=True)
+        if r.surface and not (JOBS.queued(r.uuid, "surface") or JOBS.running(r.uuid, "surface")):
+            _write_surface_status(r.uuid, state="waiting", step=0, steps=SURFACE_STEPS, started=since, auto=True,
+                                  message="Laukiama, kol ODM baigs 3D tinklą")
         stop = threading.Event()
         with WAITERS_LOCK:
             WAITERS[r.uuid] = stop
-        threading.Thread(target=_wait_odm, args=(r.uuid, r.steps, since, stop), daemon=True).start()
+        threading.Thread(target=_wait_odm, args=(r.uuid, r.steps, since, stop, r.surface), daemon=True).start()
         return _splat_status(r.uuid)
     _stop_waiter(r.uuid)  # ODM baigė – laukiantis ankstyvas paleidimas nebereikalingas
     task = _source_dir(r.uuid)
@@ -695,6 +706,8 @@ def train(r: TrainReq):
         raise HTTPException(400, "Projekte nėra taškų debesies (odm_filterpoints)")
     if JOBS.running(r.uuid, "splat") or JOBS.queued(r.uuid, "splat"):
         raise HTTPException(409, "Šio projekto realistiškas vaizdas jau mokomas")
+    if r.surface:
+        _queue_surface(r.uuid)
     _write_splat_status(r.uuid, state="preparing", step=0, steps=r.steps, message="Eilėje", started=time.time())
     JOBS.add("splat", r.uuid, {"steps": r.steps})
     return _splat_status(r.uuid)
@@ -717,6 +730,8 @@ def cancel(r: UuidReq):
         st = _splat_status(r.uuid) or {}
         if st.get("state") not in ("done",):
             _write_splat_status(r.uuid, state="cancelled", message="Atšaukta")
+    if (_surface_status(r.uuid) or {}).get("state") == "waiting":   # ODM nepavyko – laukęs 3D modelis irgi atšaukiamas
+        _write_surface_status(r.uuid, state="cancelled", message="Atšaukta")
     return {"ok": True}
 
 
@@ -760,7 +775,12 @@ def _surface_status(uuid):
         st = json.load(open(os.path.join(d, "status.json")))
     except (OSError, ValueError):
         return None
-    if st.get("state") in ("preparing", "training", "meshing", "texturing") and not JOBS.running(uuid, "surface"):
+    if st.get("state") == "waiting":
+        with WAITERS_LOCK:
+            if uuid not in WAITERS:
+                st["state"] = "cancelled"
+                st["message"] = "Laukimas nutrūko (paslauga perkrauta)"
+    elif st.get("state") in ("preparing", "training", "meshing", "texturing") and not JOBS.running(uuid, "surface"):
         if JOBS.queued(uuid, "surface"):
             st["state"] = "queued"
         else:

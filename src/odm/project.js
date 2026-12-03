@@ -21,6 +21,13 @@ export const PRESETS = {
     // ultra – gylio žemėlapiai ½ nuotraukos raiškos (GPU); ignore-gsd – tekstūros ir tankinimas pilnos raiškos nuotraukomis
     options: { 'feature-quality': 'ultra', 'min-num-features': 15000, 'pc-quality': 'ultra', 'mesh-size': 2000000, 'mesh-octree-depth': 12, 'ignore-gsd': true, 'orthophoto-resolution': 2, 'dem-resolution': 5 },
   },
+  // Greitesnis ODM: pagrindinį 3D modelį kuria 2DGS, ODM debesis – tik jo pagrindas, todėl pakanka „high“ (gylio
+  // žemėlapiai ¼ raiškos vietoj ½, požymiai ½ raiškos): ODM dalis ~2 × greitesnė; ortofoto ir debesis – kiek mažiau detalūs
+  odmFast: {
+    label: 'ODM – greitesnis',
+    desc: 'Kaip „aukščiausia kokybė“ (realistiškas vaizdas ir 3D modelis 2DGS būdu sukuriami automatiškai), bet ODM dalis ~2 × greitesnė: taškų debesis ir ortofoto kiek mažiau detalūs. Reikia NVIDIA GPU.',
+    options: { 'feature-quality': 'high', 'min-num-features': 10000, 'pc-quality': 'high', 'mesh-size': 2000000, 'mesh-octree-depth': 12, 'orthophoto-resolution': 2, 'dem-resolution': 5 },
+  },
   fast: {
     label: 'Greitas',
     engine: true,
@@ -41,6 +48,8 @@ export const PRESETS = {
 export const LEGACY_PRESET_LABELS = { standard: 'Standartinis (ODM)', objects3d: '3D objektai (ODM)', max: 'Maksimali (ODM)', meshroom: 'Meshroom (pašalintas)' };
 export const presetLabel = (k) => PRESETS[k]?.label || LEGACY_PRESET_LABELS[k] || '';
 export const isEnginePreset = (k) => !!PRESETS[k]?.engine;
+/** ODM režimai, po kurių automatiškai kuriamas realistiškas vaizdas ir pagrindinis 3D modelis (2DGS). */
+export const isAutoModelPreset = (k) => k === 'odm' || k === 'odmFast';
 
 /** Atea variklio adresas pagal ODM adresą (tas pats serveris): „./odm/“ → „./engine/“. */
 export function engineBase(odmUrl) {
