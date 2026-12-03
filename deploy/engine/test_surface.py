@@ -186,6 +186,14 @@ assert len([f for f in os.listdir(scene) if f.endswith('.cam')]) == 12
 assert all(os.path.exists(os.path.join(scene, f[:-4] + '.tiff')) for f in os.listdir(scene) if f.endswith('.cam'))
 m = o3d.io.read_triangle_mesh(ply)
 V, F = np.asarray(m.vertices), np.asarray(m.triangles)
+args = sys.argv[4:]
+if '-L' in args:   # sujungtas parinkimas: nematomų (be nuotraukos) nelieka
+    assert (np.fromfile(args[args.index('-L') + 1], np.uint64) > 0).all()
+elif '--no_intermediate_results' not in args:
+    lab = np.ones(len(F), np.uint64)
+    if 'gauss_clamping' in args:
+        lab[::5] = 0           # „stiklas“ – atmestos visos nuotraukos
+    lab.tofile(out + '_labeling.vec')
 Image.new('RGB', (8, 8), (90, 90, 90)).save(out + '_material0000_map_Kd.png')
 open(out + '.mtl', 'w').write('newmtl material0000\\nmap_Kd ' + os.path.basename(out) + '_material0000_map_Kd.png\\n')
 with open(out + '.obj', 'w') as f:
@@ -245,3 +253,8 @@ def test_train_with_surface_queues_model_first(tmp_path, monkeypatch):
     assert app._surface_status(u)["state"] == "waiting" and added == []
     assert c.post("/cancel", json={"uuid": u}).json()["ok"]
     assert app._surface_status(u)["state"] == "cancelled"
+
+
+def test_merge_labels():
+    m = surface.merge_labels([3, 0, 2, 0], [1, 4, 1, 0])
+    assert m.tolist() == [3, 4, 2, 0]
