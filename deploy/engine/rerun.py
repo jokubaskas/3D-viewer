@@ -15,7 +15,7 @@ def main(task, start="dense"):
         quality = json.load(open(os.path.join(root, "work", ".done_dataset"))).get("quality", quality)
     except (OSError, ValueError):
         pass
-    names = [s for s, _ in (pipeline.MESHROOM_STAGES if quality == "meshroom" else pipeline.STAGES)]
+    names = [s for s, _ in pipeline.STAGES]
     if start not in names:
         sys.exit("Nežinomas etapas %s (galimi: %s)" % (start, ", ".join(names)))
     # OpenMVS darbo aplankas po tekstūros ištrinamas: tinklą be jo būtų galima kurti tik Poisson (prastesnis) –

@@ -211,3 +211,26 @@ with open(out + '.obj', 'w') as f:
     assert meta["faces"] >= 100
     V = o3d.io.read_triangle_mesh(str(out / "surface_colors.ply")).vertices
     assert np.median(np.asarray(V)[:, 2]) == pytest.approx(1.0, abs=0.1)
+
+
+def test_auto_splat_queues_surface(tmp_path, monkeypatch):
+    """Automatinis realistiškas vaizdas baigtas – į eilę įtraukiamas pagrindinis 3D modelis (2DGS); rankinis – ne."""
+    pytest.importorskip("fastapi")
+    monkeypatch.setenv("SPLAT_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("ENGINE_DATA", str(tmp_path / "engine"))
+    monkeypatch.setenv("ODM_DATA", str(tmp_path / "odm"))
+    import importlib
+    import app
+    importlib.reload(app)
+    added = []
+    monkeypatch.setattr(app.JOBS, "add", lambda kind, uuid, args=None, front=False: added.append((kind, uuid)))
+    u = "aaaaaaaa-1111-2222-3333-444444444444"
+    app._write_splat_status(u, state="done")
+    app.finish_splat(u, 0, {"steps": 1000})
+    assert added == []
+    app.finish_splat(u, 0, {"steps": 1000, "auto": True})
+    assert added == [("surface", u)]
+    assert app._surface_status(u)["auto"] is True
+    app._write_splat_status(u, state="error")
+    app.finish_splat(u, 1, {"auto": True})
+    assert added == [("surface", u)]
