@@ -389,7 +389,9 @@ def main():
     texturing.write_texrecon_scene(cams, scene)
     out = os.path.join(work, "tex")
     os.makedirs(out)
-    subprocess.run([tr, scene, ply, os.path.join(out, "m"), "-d", "gmi", "-o", "gauss_clamping", "-t", "none",
+    # Be fotometrinio išskirčių atmetimo (-o none): stiklas kiekvienoje nuotraukoje atspindi vis ką kita, todėl
+    # gauss_clamping atmesdavo visas nuotraukas ir stiklo juostos likdavo be tekstūros (šviesiai pilkos dėmės)
+    subprocess.run([tr, scene, ply, os.path.join(out, "m"), "-d", "gmi", "-o", "none", "-t", "none",
                     "--keep_unseen_faces", "--no_intermediate_results"], check=True, stdout=subprocess.DEVNULL)
     tex_dir = os.path.join(a.out_dir, "odm_texturing")
     os.makedirs(tex_dir, exist_ok=True)

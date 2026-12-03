@@ -174,7 +174,7 @@ def _opt(t, name, default=None):
 
 def _quality(t):
     q = str(_opt(t, "quality", "high"))
-    return q if q in ("fast", "high", "meshroom") else "high"
+    return q if q in ("fast", "high") else "high"
 
 
 def start_pipeline(uuid, args):
@@ -284,8 +284,8 @@ def odm_info():
 
 @app.get("/nodeodm/options")
 def odm_options():
-    return [{"name": "quality", "type": "enum", "value": "high", "domain": ["fast", "high", "meshroom"],
-             "help": "fast – greitas; high – aukšta kokybė ir realistiškas vaizdas; meshroom – AliceVision (Meshroom)"}]
+    return [{"name": "quality", "type": "enum", "value": "high", "domain": ["fast", "high"],
+             "help": "fast – greitas; high – aukšta kokybė ir realistiškas vaizdas"}]
 
 
 @app.post("/nodeodm/task/new/init")
@@ -562,6 +562,13 @@ def finish_splat(uuid, code, args):
         _write_splat_status(uuid, state="cancelled" if os.path.exists(os.path.join(DATA, uuid, "cancel")) else "error",
                             message="Atšaukta" if os.path.exists(os.path.join(DATA, uuid, "cancel")) else
                             "Mokymas nutrūko (kodas %s)" % code)
+    # Automatinis realistiškas vaizdas (aukščiausia kokybė) – po jo iš karto ir pagrindinis 3D modelis (2DGS)
+    if code == 0 and args.get("auto") and (_splat_status(uuid) or {}).get("state") == "done":
+        if not (JOBS.queued(uuid, "surface") or (_surface_status(uuid) or {}).get("state") in ("preparing", "training",
+                                                                                           "meshing", "texturing")):
+            _write_surface_status(uuid, state="preparing", step=0, steps=SURFACE_STEPS, message="Eilėje",
+                                  started=time.time(), auto=True)
+            JOBS.add("surface", uuid, {"steps": SURFACE_STEPS})
 
 
 def _gpu_name():

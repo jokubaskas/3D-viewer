@@ -14,7 +14,7 @@ export const HEIGHT_MODES = {
 export const PRESETS = {
   odm: {
     label: 'ODM – aukščiausia kokybė',
-    desc: 'OpenDroneMap su didžiausiu detalumu: pilnos raiškos požymiai ir tekstūros, tankiausias taškų debesis, 3D modelis ir realistiškas vaizdas – sukuriamas automatiškai baigus. Reikia NVIDIA GPU ir ~32 GB RAM.',
+    desc: 'OpenDroneMap su didžiausiu detalumu: pilnos raiškos požymiai ir tekstūros, tankiausias taškų debesis ir ortofoto; baigus automatiškai sukuriamas realistiškas vaizdas ir pagrindinis 3D modelis 2DGS būdu (tiesios stiklo sienos, ryškūs užrašai). Reikia NVIDIA GPU ir ~32 GB RAM.',
     // Grynas ODM: tik standartinės ODM parinktys su didžiausiu detalumu – 3D tinklas (Poisson), tekstūra ir siūlių
     // lyginimas kaip ODM. Atea priedai (OpenMVS tinklas, fasadų lyginimas, dangaus kaukės, nematytų sienelių dažymas)
     // modelį gadino (lakštai virš aikštelės, spalvotos dėmės žemėje), todėl nenaudojami – žr. ODM_LEGACY_OPTIONS.
@@ -31,11 +31,6 @@ export const PRESETS = {
     engine: true,
     desc: 'Didžiausias detalumas: tikslus 3D modelis su nuotraukų tekstūra, ortofoto, DSM / DTM ir realistiškas vaizdas (stiklas, medžiai, atspindžiai) – jis automatiškai prijungiamas prie 3D modelio ir kartu atiduodamas klientui.',
   },
-  meshroom: {
-    label: 'Meshroom',
-    engine: true,
-    desc: 'AliceVision Meshroom (atviro kodo, nemokama licencija): savas kamerų derinimas, gylio žemėlapiai, tinklas ir tekstūra; georeferencija pagal GPS, ortofoto ir DSM / DTM. Pirmą kartą serveris atsisiunčia Meshroom (~14 GB). Reikia NVIDIA GPU.',
-  },
   orthoOnly: {
     label: 'Tik ortofoto',
     desc: 'Greitas 2D žemėlapis be 3D modelio (OpenDroneMap): kelis kartus greičiau ir mažai RAM. DSM / DTM – apytiksliai. Geriausia statmenoms (−90°) nuotraukoms.',
@@ -43,7 +38,7 @@ export const PRESETS = {
   },
 };
 /** Senų projektų (ODM režimų) pavadinimai sąraše. */
-export const LEGACY_PRESET_LABELS = { standard: 'Standartinis (ODM)', objects3d: '3D objektai (ODM)', max: 'Maksimali (ODM)' };
+export const LEGACY_PRESET_LABELS = { standard: 'Standartinis (ODM)', objects3d: '3D objektai (ODM)', max: 'Maksimali (ODM)', meshroom: 'Meshroom (pašalintas)' };
 export const presetLabel = (k) => PRESETS[k]?.label || LEGACY_PRESET_LABELS[k] || '';
 export const isEnginePreset = (k) => !!PRESETS[k]?.engine;
 
@@ -55,13 +50,12 @@ export function engineBase(odmUrl) {
 export const isEngineUrl = (u) => /\/?engine\/?$/.test(String(u || ''));
 
 /** Variklio parinktys (NodeODM formatu). */
-export const engineOptions = (presetKey) => [{ name: 'quality', value: ['fast', 'meshroom'].includes(presetKey) ? presetKey : 'high' }];
+export const engineOptions = (presetKey) => [{ name: 'quality', value: presetKey === 'fast' ? 'fast' : 'high' }];
 /** Variklio projekto režimas pagal jo parinktį „quality“. */
-export const enginePresetOf = (quality) => (['fast', 'meshroom'].includes(quality) ? quality : 'high');
+export const enginePresetOf = (quality) => (quality === 'fast' ? 'fast' : quality === 'meshroom' ? 'meshroom' : 'high');
 
 /** Apytikslis variklio RAM poreikis (GB): tankinimas ir tinklas dalimis, daugiausia – tekstūra ir ortofoto. */
 export function estimateEngineRamGB(presetKey, n, mp = 20) {
-  if (presetKey === 'meshroom') return 12 + n * (mp / 20) * 0.04; // AliceVision tekstūra ir tinklas – daugiau RAM
   return presetKey === 'fast' ? 4 + n * (mp / 20) * 0.006 : 8 + n * (mp / 20) * 0.02;
 }
 
