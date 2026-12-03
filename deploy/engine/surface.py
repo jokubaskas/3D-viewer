@@ -159,26 +159,12 @@ def texture_two_pass(tr, scene, ply, work, log=print, run=None):
     pl = os.path.join(work, "plain")
     run(base + [pl] + common + ["-o", "none"])
     lab = merge_labels(lab_gc, np.fromfile(pl + "_labeling.vec", np.uint64))
-    log("Tekstūra: %.1f %% trikampių (stiklas) – iš geriausios nuotraukos, kiti – be judančių objektų"
-        % (100 * float(np.mean((lab_gc == 0) & (lab > 0)))))
-    # Trikampių, kurių nemato nė viena nuotrauka net be atmetimo, išorėje nėra: tai antras sluoksnis už stiklo
-    # (atspindžių gyliai – keli cm už sienos). Tekstūruoti jie likdavo pilki ir „taškais“ prasikišdavo pro sieną –
-    # pašalinami, kad liktų tik matomas paviršius
-    drop = lab == 0
-    if drop.any():
-        import open3d as o3d
-        m = o3d.io.read_triangle_mesh(ply)
-        m.remove_triangles_by_mask(drop.tolist())
-        m.remove_unreferenced_vertices()
-        ply = os.path.join(work, "visible.ply")
-        o3d.io.write_triangle_mesh(ply, m, write_ascii=False)
-        lab = lab[~drop]
-        log("Pašalinta nematomų trikampių (vidinis sluoksnis už stiklo): %d (%.1f %%)"
-            % (int(drop.sum()), 100 * float(drop.mean())))
     lab_file = os.path.join(work, "merged_labeling.vec")
     lab.tofile(lab_file)
+    log("Tekstūra: %.1f %% trikampių (stiklas) – iš geriausios nuotraukos, kiti – be judančių objektų"
+        % (100 * float(np.mean((lab_gc == 0) & (lab > 0)))))
     fin = os.path.join(work, "m")
-    run([tr, scene, ply, fin, "-L", lab_file, "-t", "none", "--no_intermediate_results"])
+    run(base + [fin, "-L", lab_file, "-t", "none", "--keep_unseen_faces", "--no_intermediate_results"])
     return fin + ".obj"
 
 

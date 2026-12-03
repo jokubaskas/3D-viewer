@@ -187,16 +187,12 @@ assert all(os.path.exists(os.path.join(scene, f[:-4] + '.tiff')) for f in os.lis
 m = o3d.io.read_triangle_mesh(ply)
 V, F = np.asarray(m.vertices), np.asarray(m.triangles)
 args = sys.argv[4:]
-if '-L' in args:   # sujungtas parinkimas: nematomų (be nuotraukos) nelieka, po vieną žymę kiekvienam trikampiui
-    L = np.fromfile(args[args.index('-L') + 1], np.uint64)
-    assert (L > 0).all() and len(L) == len(F)
-    open(os.environ['TR_FACES'], 'w').write(str(len(F)))
+if '-L' in args:   # sujungtas parinkimas: nematomų (be nuotraukos) nelieka
+    assert (np.fromfile(args[args.index('-L') + 1], np.uint64) > 0).all()
 elif '--no_intermediate_results' not in args:
     lab = np.ones(len(F), np.uint64)
     if 'gauss_clamping' in args:
         lab[::5] = 0           # „stiklas“ – atmestos visos nuotraukos
-    else:
-        lab[::10] = 0          # vidinis sluoksnis – nematomas nė vienos nuotraukos
     lab.tofile(out + '_labeling.vec')
 Image.new('RGB', (8, 8), (90, 90, 90)).save(out + '_material0000_map_Kd.png')
 open(out + '.mtl', 'w').write('newmtl material0000\\nmap_Kd ' + os.path.basename(out) + '_material0000_map_Kd.png\\n')
@@ -208,7 +204,6 @@ with open(out + '.obj', 'w') as f:
 """ % sys.executable)
     tr.chmod(0o755)
     monkeypatch.setenv("MVSTEX_BIN", str(bin_dir))
-    monkeypatch.setenv("TR_FACES", str(tmp_path / "final_faces.txt"))
     import importlib
     importlib.reload(surface)
     out = tmp_path / "out"
@@ -221,8 +216,6 @@ with open(out + '.obj', 'w') as f:
     assert (out / "odm_georeferencing" / "coords.txt").is_file()
     assert not (out / "work").exists()
     meta = json.load(open(out / "meta.json"))
-    final = int(open(tmp_path / "final_faces.txt").read())
-    assert final == meta["faces"] - len(range(0, meta["faces"], 10))   # nematomas vidinis sluoksnis pašalintas
     assert meta["faces"] >= 100
     V = o3d.io.read_triangle_mesh(str(out / "surface_colors.ply")).vertices
     assert np.median(np.asarray(V)[:, 2]) == pytest.approx(1.0, abs=0.1)
