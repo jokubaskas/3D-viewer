@@ -134,6 +134,40 @@ def clean_mesh(mesh, kdtree, far, min_share=0.002, max_faces=3_000_000, log=prin
     return mesh
 
 
+def merge_labels(clamped, plain):
+    """Trikampių nuotraukų parinkimas: su išskirčių atmetimu (judantys automobiliai, žmonės, vėliavos – ne iš tų
+    nuotraukų, kur jie „pravažiuoja“), o kur atmetimas atmetė visas nuotraukas (stiklas: atspindžiai kiekvienoje
+    skirtingi) – geriausia nuotrauka be atmetimo. 0 – trikampis nematomas."""
+    clamped, plain = np.asarray(clamped, np.uint64), np.asarray(plain, np.uint64)
+    return np.where(clamped > 0, clamped, plain)
+
+
+def texture_two_pass(tr, scene, ply, work, log=print, run=None):
+    """mvs-texturing dviem būdais: su gauss_clamping (išskirčių atmetimu) ir be jo; trikampiai, kuriems atmetimas
+    nepaliko nė vienos nuotraukos, imami iš antrojo. Grąžina tekstūruoto OBJ kelią."""
+    run = run or (lambda cmd: subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL))
+    base = [tr, scene, ply]
+    common = ["-d", "gmi", "-t", "none", "--keep_unseen_faces"]
+    os.makedirs(work, exist_ok=True)
+    gc = os.path.join(work, "gc")
+    run(base + [gc] + common + ["-o", "gauss_clamping"])          # tarpiniai rezultatai – ir <prefix>_labeling.vec
+    lab_gc = np.fromfile(gc + "_labeling.vec", np.uint64)
+    unseen = float(np.mean(lab_gc == 0)) if len(lab_gc) else 0.0
+    if unseen < 0.002:
+        log("Tekstūra: be nuotraukos liko %.2f %% trikampių – papildomas etapas nereikalingas" % (100 * unseen))
+        return gc + ".obj"
+    pl = os.path.join(work, "plain")
+    run(base + [pl] + common + ["-o", "none"])
+    lab = merge_labels(lab_gc, np.fromfile(pl + "_labeling.vec", np.uint64))
+    lab_file = os.path.join(work, "merged_labeling.vec")
+    lab.tofile(lab_file)
+    log("Tekstūra: %.1f %% trikampių (stiklas) – iš geriausios nuotraukos, kiti – be judančių objektų"
+        % (100 * float(np.mean((lab_gc == 0) & (lab > 0)))))
+    fin = os.path.join(work, "m")
+    run(base + [fin, "-L", lab_file, "-t", "none", "--keep_unseen_faces", "--no_intermediate_results"])
+    return fin + ".obj"
+
+
 def copy_coords(task_dir, out_dir):
     src = os.path.join(task_dir, "odm_georeferencing", "coords.txt")
     if os.path.isfile(src):
@@ -387,16 +421,10 @@ def main():
     write_status(a.out_dir, state="texturing", message="Tekstūra iš nuotraukų")
     scene = os.path.join(work, "scene")
     texturing.write_texrecon_scene(cams, scene)
-    out = os.path.join(work, "tex")
-    os.makedirs(out)
-    # Be fotometrinio išskirčių atmetimo (-o none): stiklas kiekvienoje nuotraukoje atspindi vis ką kita, todėl
-    # gauss_clamping atmesdavo visas nuotraukas ir stiklo juostos likdavo be tekstūros (šviesiai pilkos dėmės)
-    subprocess.run([tr, scene, ply, os.path.join(out, "m"), "-d", "gmi", "-o", "none", "-t", "none",
-                    "--keep_unseen_faces", "--no_intermediate_results"], check=True, stdout=subprocess.DEVNULL)
+    obj = texture_two_pass(tr, scene, ply, os.path.join(work, "tex"), log=lambda m: print(m, flush=True))
     tex_dir = os.path.join(a.out_dir, "odm_texturing")
     os.makedirs(tex_dir, exist_ok=True)
-    texturing.import_obj(os.path.join(out, "m.obj"), os.path.join(tex_dir, "odm_textured_model_geo"),
-                         log=lambda m: print(m, flush=True))
+    texturing.import_obj(obj, os.path.join(tex_dir, "odm_textured_model_geo"), log=lambda m: print(m, flush=True))
     copy_coords(a.task_dir, a.out_dir)
     shutil.rmtree(work, ignore_errors=True)
     meta = {"faces": int(len(mesh.triangles)), "voxel": voxel, "poisson_depth": depth, "steps": a.steps, "cameras": len(cams),
