@@ -1592,6 +1592,8 @@ export const EN = {
   '3D modelio (2DGS) kūrimas pradėtas': '3D model (2DGS) started',
   'Atšaukti 3D modelio (2DGS) kūrimą?': 'Cancel building the 3D model (2DGS)?',
   'Meshroom (pašalintas)': 'Meshroom (removed)',
+  'ODM – greitesnis': 'ODM – faster',
+  'Kaip „aukščiausia kokybė“ (realistiškas vaizdas ir 3D modelis 2DGS būdu sukuriami automatiškai), bet ODM dalis ~2 × greitesnė: taškų debesis ir ortofoto kiek mažiau detalūs. Reikia NVIDIA GPU.': 'Like “highest quality” (the realistic view and the 2DGS 3D model are built automatically), but the ODM part is ~2× faster: the point cloud and orthophoto are slightly less detailed. Requires an NVIDIA GPU.',
   'kuriamas tinklas': 'meshing',
   'Atšaukti realistiško vaizdo mokymą?': 'Cancel realistic view training?',
   'Įkeliamas realistiškas vaizdas…': 'Loading realistic view…',

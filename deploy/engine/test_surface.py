@@ -213,9 +213,14 @@ with open(out + '.obj', 'w') as f:
     assert np.median(np.asarray(V)[:, 2]) == pytest.approx(1.0, abs=0.1)
 
 
-def test_auto_splat_queues_surface(tmp_path, monkeypatch):
-    """Automatinis realistiškas vaizdas baigtas – į eilę įtraukiamas pagrindinis 3D modelis (2DGS); rankinis – ne."""
+def test_train_with_surface_queues_model_first(tmp_path, monkeypatch):
+    """Aukščiausia kokybė: pagrindinis 3D modelis (2DGS) eilėje pirmas, realistiškas vaizdas – po jo; laukiant ODM
+    abu laukia, atšaukus – atšaukiami abu."""
     pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    import test_splat_io
+    u = "aaaaaaaa-1111-2222-3333-444444444444"
+    test_splat_io._fake_task(tmp_path / "odm" / u)
     monkeypatch.setenv("SPLAT_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("ENGINE_DATA", str(tmp_path / "engine"))
     monkeypatch.setenv("ODM_DATA", str(tmp_path / "odm"))
@@ -223,14 +228,20 @@ def test_auto_splat_queues_surface(tmp_path, monkeypatch):
     import app
     importlib.reload(app)
     added = []
-    monkeypatch.setattr(app.JOBS, "add", lambda kind, uuid, args=None, front=False: added.append((kind, uuid)))
-    u = "aaaaaaaa-1111-2222-3333-444444444444"
-    app._write_splat_status(u, state="done")
-    app.finish_splat(u, 0, {"steps": 1000})
-    assert added == []
-    app.finish_splat(u, 0, {"steps": 1000, "auto": True})
-    assert added == [("surface", u)]
-    assert app._surface_status(u)["auto"] is True
-    app._write_splat_status(u, state="error")
-    app.finish_splat(u, 1, {"auto": True})
-    assert added == [("surface", u)]
+    monkeypatch.setattr(app.JOBS, "add", lambda kind, uuid, args=None, front=False: added.append(kind))
+    monkeypatch.setattr(app.JOBS, "queued", lambda uuid, kind=None: kind in added)
+    c = TestClient(app.app)
+    assert c.post("/train", json={"uuid": u, "surface": True}).status_code == 200
+    assert added == ["surface", "splat"]
+    # be surface – tik realistiškas vaizdas
+    added.clear()
+    monkeypatch.setattr(app.JOBS, "queued", lambda uuid, kind=None: False)
+    assert c.post("/train", json={"uuid": u}).status_code == 200
+    assert added == ["splat"]
+    # laukiama ODM: abu „laukia“, atšaukus – abu atšaukti
+    added.clear()
+    monkeypatch.setattr(app, "WAIT_POLL", 3600)
+    assert c.post("/train", json={"uuid": u, "surface": True, "wait_odm": True}).status_code == 200
+    assert app._surface_status(u)["state"] == "waiting" and added == []
+    assert c.post("/cancel", json={"uuid": u}).json()["ok"]
+    assert app._surface_status(u)["state"] == "cancelled"
