@@ -292,3 +292,26 @@ def test_append_unseen_faces(tmp_path):
     c2 = ortho._sample(pages, np.array([1]), d["uv"][2, :1])[0]
     assert c1[0] > 200 and c1[2] < 60          # raudonas (visos viršūnės raudonos)
     assert np.allclose(c2, [170, 0, 85], atol=15)  # vidurkis: 2 raudonos + 1 mėlyna viršūnė
+
+
+def test_facade_waves_removed():
+    """Stiklo fasado bangos (kinta išilgai sienos) išlyginamos; aukštų atbraila (kinta su aukščiu) ir žemė lieka."""
+    import mesh as meshmod
+    rng = np.random.default_rng(0)
+    gy, gz = np.meshgrid(np.arange(0, 40, 0.1), np.arange(0, 30, 0.1))
+    y, z = gy.ravel(), gz.ravel()
+    ledge = np.where((z % 3.0) < 0.3, 0.4, 0.0)                        # aukštų atbrailos
+    wave = 0.25 * np.sin(y * 1.3) + rng.normal(0, 0.02, len(y))       # horizontalios bangos
+    wall = np.c_[50 + ledge + wave, y, z]
+    gx, gyy = np.meshgrid(np.arange(0, 49, 0.1), np.arange(-5, 45, 0.1))   # žemė – daugiausia ploto
+    ground = np.c_[gx.ravel(), gyy.ravel(), np.zeros(gx.size)]
+    V = np.concatenate([ground, wall])
+    planes = meshmod.wall_planes(V, log=lambda m: None)
+    assert planes
+    V2, n = meshmod.regularize_facades(V, planes)
+    w2 = V2[len(ground):]
+    mid = (w2[:, 1] > 8) & (w2[:, 1] < 32) & (w2[:, 2] > 5)
+    resid = w2[mid, 0] - 50 - ledge[mid]
+    assert n > len(wall) * 0.6
+    assert np.std(resid) < 0.5 * np.std(wave[mid])
+    assert np.allclose(V2[: len(ground)], ground)
