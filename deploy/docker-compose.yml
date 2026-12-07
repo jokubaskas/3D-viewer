@@ -109,7 +109,7 @@ services:
   # Prieiga iš interneto per Cloudflare Tunnel (be atvirų prievadų maršrutizatoriuje, su HTTPS).
   # Įjungiama, kai .env faile nustatytas CF_TUNNEL_TOKEN (start-windows.bat paleidžia su --profile internet).
   cloudflared:
-    image: cloudflare/cloudflared:${CLOUDFLARED_TAG:-2024.12.2}
+    image: cloudflare/cloudflared:${CLOUDFLARED_TAG:-2026.11.2}
     restart: unless-stopped
     profiles: ["internet"]
     command: tunnel --no-autoupdate run

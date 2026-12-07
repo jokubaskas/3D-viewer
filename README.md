@@ -388,6 +388,8 @@ Kai programa paleista serveryje (`deploy/`, `start-windows.bat`), į ją reikia 
 - slaptažodžiai užšifruojami scrypt (su druska); sesijos slapukas HttpOnly, SameSite=Strict, per HTTPS – Secure;
 - keičiančioms užklausoms reikalinga `X-Atea` antraštė (apsauga nuo kitų svetainių užklausų);
 - prisijungimo bandymai ribojami;
+- **dviejų žingsnių prisijungimas** (rekomenduojama administratoriui): viršuje paspaudus savo vardą → **Dviejų žingsnių prisijungimas** → slaptažodis → QR kodą nuskenuokite telefono programėle (Google / Microsoft Authenticator) → įveskite kodą. Toliau prisijungiant reikia ir 6 skaitmenų kodo; tas pats kodas antrą kartą netinka. Pametus telefoną – serverio kompiuteryje `docker compose exec portal python app.py reset-mfa el@pastas.lt`;
+- **veiksmų žurnalas** (administratoriui: vardas → **Veiksmų žurnalas**, paieška, CSV): prisijungimai ir nesėkmingi bandymai, paskyrų, duomenų, priskyrimų ir užsakymų keitimai, failų peržiūros ir atsisiuntimai – klientų ir administratoriaus (taip pat ODM / variklio rezultatų atsisiuntimai). Visas žurnalas: `docker compose exec portal python app.py audit 365 > zurnalas.csv`;
 - kvietimo nuorodos vienkartinės ir galioja 7 dienas;
 - išjungus paskyrą sesijos iškart nutraukiamos;
 - transliacijos šaltinio adresas ir raktai lieka serveryje – klientas gauna tik kelią;

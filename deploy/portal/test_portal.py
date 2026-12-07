@@ -469,3 +469,68 @@ def test_mail_notifications(env, monkeypatch):
     # Be SMTP – nesiunčiama, mailed=False
     monkeypatch.setattr(app, "MAIL_ON", False)
     assert adm.post("/api/users", json={"email": "b@klientas.lt", "role": "client"}, headers=H).json()["mailed"] is False
+
+
+def test_totp_rfc6238_vector(env):
+    app, _, _ = env
+    # RFC 6238 A priedas (SHA-1, raktas „12345678901234567890“): T = 59 s → 94287082 (8 sk.) → 6 sk. „287082“
+    import base64
+    secret = base64.b32encode(b"12345678901234567890").decode()
+    assert app.totp_code(secret, 59 // 30) == "287082"
+    assert app.totp_check(secret, "287 082", 0, now=59) == 1
+    assert app.totp_check(secret, "287082", 1, now=59) is None          # jau panaudotas
+    assert app.totp_check(secret, "000000", 0, now=59) is None
+
+
+def test_mfa_login_flow(env):
+    app, client, adm = env
+    r = adm.post("/api/me/mfa/setup", json={"password": "blogas"}, headers=H)
+    assert r.status_code == 400
+    r = adm.post("/api/me/mfa/setup", json={"password": "Labai-slaptas-1"}, headers=H)
+    secret = r.json()["secret"]
+    assert r.json()["uri"].startswith("otpauth://totp/") and "secret=" + secret in r.json()["uri"]
+    assert adm.post("/api/me/mfa/enable", json={"code": "123456"}, headers=H).status_code == 400
+    import time
+    st = int(time.time() // 30)
+    me = adm.post("/api/me/mfa/enable", json={"code": app.totp_code(secret, st)}, headers=H)
+    assert me.status_code == 200 and me.json()["mfa"] is True
+    # Prisijungimas: be kodo – prašoma kodo; blogas kodas – ne; tas pats (panaudotas) kodas – ne; kitas – taip
+    c = client()
+    r = c.post("/api/auth/login", json={"email": "admin@a.lt", "password": "Labai-slaptas-1"}, headers=H)
+    assert r.status_code == 401 and r.json()["mfa"] is True and "atea_sess" not in r.cookies
+    r = c.post("/api/auth/login", json={"email": "admin@a.lt", "password": "Labai-slaptas-1", "code": "000000"}, headers=H)
+    assert r.status_code == 401 and c.get("/api/me").status_code == 401
+    r = c.post("/api/auth/login", json={"email": "admin@a.lt", "password": "Labai-slaptas-1", "code": app.totp_code(secret, st)}, headers=H)
+    assert r.status_code == 401   # įjungimo kodas jau panaudotas
+    r = c.post("/api/auth/login", json={"email": "admin@a.lt", "password": "Labai-slaptas-1", "code": app.totp_code(secret, st + 1)}, headers=H)
+    assert r.status_code == 200 and c.get("/api/me").json()["mfa"] is True
+    # Blogas slaptažodis su geru kodu – ne (kodas neatskleidžia slaptažodžio)
+    r = client().post("/api/auth/login", json={"email": "admin@a.lt", "password": "blogas-slapt", "code": app.totp_code(secret, st)}, headers=H)
+    assert r.status_code == 401 and "mfa" not in r.json()
+    # Sesija, kurioje įjungta, lieka (kitos – atjungtos)
+    assert adm.get("/api/me").status_code == 200
+    # Išjungimas – reikia slaptažodžio ir naujo kodo
+    assert c.post("/api/me/mfa/disable", json={"password": "Labai-slaptas-1", "code": "111111"}, headers=H).status_code == 400
+    with app.db() as con:
+        con.execute("UPDATE users SET totp_last=0 WHERE email='admin@a.lt'")
+    r = c.post("/api/me/mfa/disable", json={"password": "Labai-slaptas-1", "code": app.totp_code(secret, st)}, headers=H)
+    assert r.status_code == 200 and r.json()["mfa"] is False
+    acts = [a["action"] for a in c.get("/api/audit").json()]
+    assert "mfa_enable" in acts and "mfa_disable" in acts and "login_fail_mfa" in acts
+
+
+def test_audit_admin_downloads_and_access(env):
+    app, client, adm = env
+    a_id, ca = make_client(adm, client, "a@klientas.lt")
+    it = adm.post("/api/items", json={"kind": "model", "title": "M", "clients": [a_id]}, headers=H).json()
+    fid = adm.put(f"/api/items/{it['id']}/files", params={"name": "m.glb"}, content=b"x" * 10, headers=H).json()["id"]
+    assert adm.get(f"/api/items/{it['id']}/files/{fid}/m.glb").status_code == 200
+    u = "/odm/files/aaaaaaaa-1111-2222-3333-444444444444/odm_orthophoto/odm_orthophoto.tif"
+    for _ in range(3):   # daliniai skaitymai – žurnale vieną kartą
+        assert adm.get("/api/auth/check", headers={"X-Original-URI": u}).status_code == 204
+    assert adm.get("/api/auth/check", headers={"X-Original-URI": "/odm/task/list"}).status_code == 204
+    log = adm.get("/api/audit").json()
+    assert [x["detail"] for x in log if x["action"] == "admin_download"] == [u]
+    assert any(x["action"] == "file_get" and x["email"] == "admin@a.lt" for x in log)
+    # Klientas žurnalo nemato
+    assert ca.get("/api/audit").status_code == 403

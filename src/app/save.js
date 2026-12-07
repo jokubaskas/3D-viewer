@@ -70,6 +70,21 @@ async function saveOdmResult(project, kind, crs) {
     $('#loading-text').textContent = `${tr('Atsisiunčiami rezultatai…')} ${(bytes / 1e6).toFixed(0)} MB`;
   };
   try {
+    if (kind === 'model' && project.modelFilesUrl) {
+      // 2DGS modelis: OBJ + MTL + tekstūros + coords.txt (tiesiai iš serverio)
+      const base = ['odm_texturing/odm_textured_model_geo.obj', 'odm_texturing/odm_textured_model_geo.mtl', 'odm_georeferencing/coords.txt'];
+      const first = await fetchDirect(project.modelFilesUrl, base, progress, signal);
+      if (!first) throw new Error(tr('Archyve nerastas 3D modelis'));
+      const mtl = await first.find((f) => /\.mtl$/i.test(f.name)).text();
+      const maps = [...mtl.matchAll(/^\s*map_Kd\s+(\S+)\s*$/gm)].map((m) => `odm_texturing/${m[1]}`).filter((p) => /^odm_texturing\/[\w.-]+\.jpg$/i.test(p));
+      const tex = maps.length ? await fetchDirect(project.modelFilesUrl, maps, progress, signal) : [];
+      if (!tex) throw new Error(tr('Nepavyko atsisiųsti tekstūrų'));
+      const entries = {};
+      for (const f of [...first, ...tex]) entries[f.name] = [new Uint8Array(await f.arrayBuffer()), { level: /\.(png|jpe?g)$/i.test(f.name) ? 0 : 6 }];
+      const { zipSync } = await import('three/examples/jsm/libs/fflate.module.js');
+      download(`${safe}_3d_modelis_2DGS.zip`, new Blob([zipSync(entries)], { type: 'application/zip' }));
+      return toast('Failas išsaugotas');
+    }
     if (kind === 'model') {
       const want = (p) => WANT_MODEL(p) || WANT_MODEL_GLB(p);
       const files = await extractFromZipUrl(project.downloadUrl, want, progress, signal);

@@ -108,7 +108,7 @@ server {
     add_header X-Frame-Options SAMEORIGIN always;
   }
   # 3D modelis iš realistiško vaizdo (2DGS) – ODM katalogų struktūra splat tome (tik administratoriui)
-  location ~ "^/splat/files/(?<surf_task>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/surface/(?<surf_file>odm_texturing/odm_textured_model_geo\.glb|odm_georeferencing/coords\.txt)$" {
+  location ~ "^/splat/files/(?<surf_task>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/surface/(?<surf_file>odm_texturing/odm_textured_model_geo(?:\.glb|\.obj|\.mtl|_map_[0-9]{1,3}\.jpg)|odm_georeferencing/coords\.txt)$" {
     auth_request /_auth;
     alias /splat-data/$surf_task/surface/$surf_file;
     default_type application/octet-stream;

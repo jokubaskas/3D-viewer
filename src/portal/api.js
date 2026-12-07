@@ -27,7 +27,7 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
   try {
     data = text ? JSON.parse(text) : null;
   } catch { /* ne JSON */ }
-  if (!r.ok) throw new ApiError(data?.detail || (r.status === 401 ? t('Prisijunkite') : `HTTP ${r.status}`), r.status);
+  if (!r.ok) throw Object.assign(new ApiError(data?.detail || (r.status === 401 ? t('Prisijunkite') : `HTTP ${r.status}`), r.status), { data });
   return data;
 }
 

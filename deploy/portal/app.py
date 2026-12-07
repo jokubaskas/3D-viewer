@@ -9,6 +9,9 @@ Saugumas:
   * sesijos slapukas HttpOnly, SameSite=Strict, Secure (per HTTPS); keičiančioms užklausoms būtina antraštė X-Atea
     (kitos svetainės jos atsiųsti negali – CSRF apsauga);
   * prisijungimo bandymai ribojami (el. paštui ir IP);
+  * dviejų žingsnių prisijungimas (TOTP – kodas iš telefono programėlės, RFC 6238), kodas panaudojamas tik kartą;
+  * veiksmų žurnalas (audit): prisijungimai, paskyrų, duomenų ir užsakymų keitimai, failų atsisiuntimai – ir
+    administratoriaus (taip pat ODM / variklio rezultatų atsisiuntimai per nginx);
   * visi kiti serverio keliai (/odm/, /ai/, /live/, /ext/) tikrinami per nginx auth_request → /api/auth/check;
   * failai atiduodami tik pagal DB įrašą (ne pagal kelią), tik savininkui (admin) ar priskirtam klientui.
 
@@ -16,6 +19,7 @@ Paleidimas: uvicorn app:app;  administratoriaus kvietimas: python app.py create-
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
 import hmac
@@ -145,10 +149,52 @@ def init_db():
         cols = {r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()}
         if "notify" not in cols:
             con.execute("ALTER TABLE users ADD COLUMN notify INTEGER NOT NULL DEFAULT 1")
+        # Dviejų žingsnių prisijungimas: totp_secret – raktas (kol neįjungta – laukiantis), totp_on, totp_last –
+        # paskutinis panaudoto kodo laiko žingsnis (tas pats kodas antrą kartą nepriimamas)
+        for col, ddl in (("totp_secret", "TEXT"), ("totp_on", "INTEGER NOT NULL DEFAULT 0"),
+                         ("totp_last", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in cols:
+                con.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+        con.execute("CREATE INDEX IF NOT EXISTS audit_at ON audit(at)")
 
 
 def audit(con, user_id, ip, action, detail=""):
     con.execute("INSERT INTO audit(at,user_id,ip,action,detail) VALUES(?,?,?,?,?)", (time.time(), user_id, ip, action, str(detail)[:500]))
+
+
+# --------------------------------------------------------------------------- dviejų žingsnių prisijungimas (TOTP)
+TOTP_STEP = 30
+TOTP_ISSUER = os.environ.get("TOTP_ISSUER", "Atea 3D Matuoklis")
+
+
+def totp_new_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+
+
+def totp_code(secret: str, step: int) -> str:
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
+    h = hmac.new(key, step.to_bytes(8, "big"), hashlib.sha1).digest()
+    o = h[-1] & 0x0F
+    return "%06d" % ((int.from_bytes(h[o:o + 4], "big") & 0x7FFFFFFF) % 1_000_000)
+
+
+def totp_check(secret: str, code: str, last_step: int = 0, now: float | None = None) -> int | None:
+    """Laiko žingsnis, kurio kodas sutampa (±1 žingsnis – laikrodžių neatitikimui), arba None. Jau panaudoti ir
+    senesni žingsniai (≤ last_step) atmetami – nutekėjęs kodas antrą kartą netinka."""
+    code = re.sub(r"\s", "", str(code or ""))
+    if not secret or not re.fullmatch(r"\d{6}", code):
+        return None
+    cur = int((time.time() if now is None else now) // TOTP_STEP)
+    for st in (cur - 1, cur, cur + 1):
+        if st > last_step and hmac.compare_digest(totp_code(secret, st), code):
+            return st
+    return None
+
+
+def totp_uri(secret: str, email: str) -> str:
+    from urllib.parse import quote
+    return "otpauth://totp/%s:%s?secret=%s&issuer=%s&digits=6&period=%d" % (
+        quote(TOTP_ISSUER), quote(email), secret, quote(TOTP_ISSUER), TOTP_STEP)
 
 
 # --------------------------------------------------------------------------- slaptažodžiai ir raktai
@@ -328,7 +374,9 @@ async def csrf_and_headers(req: Request, call_next):
 
 
 def user_json(u) -> dict:
-    return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"], "notify": bool(u["notify"]) if "notify" in u.keys() else True}
+    k = u.keys()
+    return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"],
+            "notify": bool(u["notify"]) if "notify" in k else True, "mfa": bool(u["totp_on"]) if "totp_on" in k else False}
 
 
 # --------------------------------------------------------------------------- prisijungimas
@@ -374,6 +422,16 @@ async def login(req: Request):
             fail(con, keys)
             audit(con, u["id"] if u else None, ip, "login_fail", email)
             raise HTTPException(401, "Neteisingas el. paštas arba slaptažodis")
+        if u["totp_on"]:
+            code = str(body.get("code", "") or "")
+            if not code:   # slaptažodis teisingas – prašomas kodas iš programėlės (bandymas neskaičiuojamas)
+                return JSONResponse({"detail": "Įveskite kodą iš autentifikavimo programėlės", "mfa": True}, status_code=401)
+            st = totp_check(u["totp_secret"], code, u["totp_last"])
+            if st is None:
+                fail(con, keys)
+                audit(con, u["id"], ip, "login_fail_mfa", email)
+                return JSONResponse({"detail": "Neteisingas kodas", "mfa": True}, status_code=401)
+            con.execute("UPDATE users SET totp_last=? WHERE id=?", (st, u["id"]))
         con.execute("DELETE FROM fails WHERE key=?", (f"email:{email}",))
         res = JSONResponse(user_json(u))
         start_session(con, req, res, u["id"])
@@ -423,6 +481,53 @@ async def change_pw(req: Request):
         con.execute("DELETE FROM sessions WHERE user_id=? AND hash<>?", (u["id"], u["s_hash"]))
         audit(con, u["id"], client_ip(req), "password_change")
         return {"ok": True}
+
+
+@app.post("/api/me/mfa/setup")
+async def mfa_setup(req: Request):
+    """Naujas (laukiantis) raktas programėlei. Įjungiama tik patvirtinus kodu (/api/me/mfa/enable)."""
+    body = await req.json()
+    with _db_lock, db() as con:
+        u = need_user(req, con)
+        if u["totp_on"]:
+            raise HTTPException(400, "Dviejų žingsnių prisijungimas jau įjungtas")
+        if not check_pw(str(body.get("password", "")), u["pw"]):
+            raise HTTPException(400, "Neteisingas slaptažodis")
+        secret = totp_new_secret()
+        con.execute("UPDATE users SET totp_secret=?, totp_last=0 WHERE id=?", (secret, u["id"]))
+        return {"secret": secret, "uri": totp_uri(secret, u["email"])}
+
+
+@app.post("/api/me/mfa/enable")
+async def mfa_enable(req: Request):
+    body = await req.json()
+    with _db_lock, db() as con:
+        u = need_user(req, con)
+        throttle(con, [f"mfa:{u['id']}"])
+        st = totp_check(u["totp_secret"], str(body.get("code", "")), 0) if not u["totp_on"] else None
+        if st is None:
+            fail(con, [f"mfa:{u['id']}"])
+            raise HTTPException(400, "Neteisingas kodas – patikrinkite telefono laiką ir bandykite dar kartą")
+        con.execute("UPDATE users SET totp_on=1, totp_last=? WHERE id=?", (st, u["id"]))
+        # Kitos sesijos atjungiamos – toliau prisijungti galima tik su kodu
+        con.execute("DELETE FROM sessions WHERE user_id=? AND hash<>?", (u["id"], u["s_hash"]))
+        audit(con, u["id"], client_ip(req), "mfa_enable")
+        return user_json(con.execute("SELECT * FROM users WHERE id=?", (u["id"],)).fetchone())
+
+
+@app.post("/api/me/mfa/disable")
+async def mfa_disable(req: Request):
+    body = await req.json()
+    with _db_lock, db() as con:
+        u = need_user(req, con)
+        throttle(con, [f"mfa:{u['id']}"])
+        st = totp_check(u["totp_secret"], str(body.get("code", "")), u["totp_last"]) if u["totp_on"] else None
+        if not check_pw(str(body.get("password", "")), u["pw"]) or st is None:
+            fail(con, [f"mfa:{u['id']}"])
+            raise HTTPException(400, "Neteisingas slaptažodis arba kodas")
+        con.execute("UPDATE users SET totp_on=0, totp_secret=NULL, totp_last=0 WHERE id=?", (u["id"],))
+        audit(con, u["id"], client_ip(req), "mfa_disable")
+        return user_json(con.execute("SELECT * FROM users WHERE id=?", (u["id"],)).fetchone())
 
 
 def invite_user(con, token: str):
@@ -505,6 +610,26 @@ def allowed_paths(con, user_id: int) -> set[str]:
     return out
 
 
+# Administratoriaus atsisiuntimai per nginx (ODM / variklio rezultatai, realistiškas vaizdas, 2DGS modelis): žurnale
+# – kartą per 10 min. tam pačiam failui (COG ortofoto skaitomas šimtais dalinių užklausų)
+ADMIN_DOWNLOAD = re.compile(r"^/(?:odm|engine)/(?:files/[0-9a-f-]{36}/.+|task/[0-9a-f-]{36}/download/.+)$|^/splat/files/[0-9a-f-]{36}/.+$")
+_admin_dl_seen: dict = {}
+
+
+def audit_admin_download(con, u, req: Request, uri: str):
+    path = clean_path(uri)
+    if not path or not ADMIN_DOWNLOAD.match(path):
+        return
+    now = time.time()
+    key = (u["id"], path)
+    if now - _admin_dl_seen.get(key, 0) < 600:
+        return
+    if len(_admin_dl_seen) > 5000:
+        _admin_dl_seen.clear()
+    _admin_dl_seen[key] = now
+    audit(con, u["id"], client_ip(req), "admin_download", path)
+
+
 @app.get("/api/auth/check")
 def auth_check(req: Request):
     """nginx: ar šiam vartotojui leidžiama užklausa X-Original-URI. 204 – taip, 401 / 403 – ne."""
@@ -514,6 +639,7 @@ def auth_check(req: Request):
         if not u:
             return Response(status_code=401)
         if u["role"] == "admin":
+            audit_admin_download(con, u, req, uri)
             return Response(status_code=204)
         uri = clean_path(uri)
         if uri is None or ADMIN_ONLY.match(uri):
@@ -536,6 +662,25 @@ def users_list(req: Request):
             {**user_json(r), "disabled": bool(r["disabled"]), "created": r["created"], "last_login": r["last_login"], "invited": bool(r["invite_hash"]) and not r["pw"], "has_password": bool(r["pw"])}
             for r in rows
         ]
+
+
+@app.get("/api/audit")
+def audit_list(req: Request, limit: int = 300, user: int = 0, before: float = 0):
+    """Veiksmų žurnalas (tik administratoriui): naujausi įrašai, pasirinktinai – vieno vartotojo."""
+    with db() as con:
+        need_user(req, con, admin=True)
+        q = "SELECT a.*, u.email FROM audit a LEFT JOIN users u ON u.id=a.user_id WHERE 1=1"
+        args: list = []
+        if user:
+            q += " AND a.user_id=?"
+            args.append(user)
+        if before:
+            q += " AND a.at<?"
+            args.append(before)
+        q += " ORDER BY a.at DESC LIMIT ?"
+        args.append(max(1, min(int(limit), 2000)))
+        return [{"at": r["at"], "user_id": r["user_id"], "email": r["email"], "ip": r["ip"], "action": r["action"],
+                 "detail": r["detail"]} for r in con.execute(q, args).fetchall()]
 
 
 EMAIL_RE = re.compile(r"^[^@\s]{1,100}@[^@\s]{1,100}\.[^@\s]{2,20}$")
@@ -880,7 +1025,8 @@ def files_get(iid: int, fid: int, name: str, req: Request, download: int = 0):
         f = con.execute("SELECT * FROM files WHERE id=? AND item_id=?", (fid, iid)).fetchone()
         if not f:
             raise HTTPException(404, "Nėra")
-        if u["role"] != "admin":
+        # Žurnale – ir administratoriaus atsisiuntimai (ne tik klientų)
+        if not (req.headers.get("if-none-match") and u["role"] == "admin"):
             audit(con, u["id"], client_ip(req), "file_get", f"{iid} {f['name']}")
     base = f["name"].split("/")[-1]
     ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
@@ -1559,8 +1705,31 @@ def cli():
             link = new_invite(con, uid)
             audit(con, None, "cli", "admin_invite", email)
         print(f"\nAdministratorius: {email}\nAtidarykite šią nuorodą ir nusistatykite slaptažodį (galioja {INVITE_DAYS} d.):\n\n  {link}\n")
+    elif len(sys.argv) >= 3 and sys.argv[1] == "reset-mfa":
+        # Pametus telefoną: išjungiamas dviejų žingsnių prisijungimas (tik serverio kompiuteryje), sesijos nutraukiamos
+        email = sys.argv[2].strip().lower()
+        with db() as con:
+            u = con.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            if not u:
+                sys.exit("Tokios paskyros nėra")
+            con.execute("UPDATE users SET totp_on=0, totp_secret=NULL, totp_last=0 WHERE id=?", (u["id"],))
+            con.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
+            audit(con, None, "cli", "mfa_reset", email)
+        print(f"Dviejų žingsnių prisijungimas išjungtas: {email}. Prisijungus jį vėl įjunkite (vardas → Dviejų žingsnių prisijungimas).")
+    elif len(sys.argv) >= 2 and sys.argv[1] == "audit":
+        # Veiksmų žurnalas CSV formatu: python app.py audit [dienų skaičius] > zurnalas.csv
+        import csv
+        days = float(sys.argv[2]) if len(sys.argv) > 2 else 30
+        w = csv.writer(sys.stdout)
+        w.writerow(["laikas", "vartotojas", "ip", "veiksmas", "detalės"])
+        with db() as con:
+            for r in con.execute("SELECT a.*, u.email FROM audit a LEFT JOIN users u ON u.id=a.user_id WHERE a.at>=? "
+                                 "ORDER BY a.at", (time.time() - days * 86400,)):
+                w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["at"])), r["email"] or "", r["ip"] or "",
+                            r["action"], r["detail"] or ""])
     else:
-        print('Naudojimas: python app.py create-admin el@pastas.lt "Vardas Pavardė" | backup | list-backups | restore [kopija]')
+        print('Naudojimas: python app.py create-admin el@pastas.lt "Vardas Pavardė" | backup | list-backups | restore [kopija]'
+              ' | reset-mfa el@pastas.lt | audit [dienos]')
 
 
 if __name__ == "__main__":
