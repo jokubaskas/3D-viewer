@@ -468,12 +468,25 @@ def main():
     depth = meshmod.poisson_depth(extent, voxel)
     write_status(a.out_dir, message="Poisson tinklas (gylis %d)" % depth)
     raw = os.path.join(work, "poisson.ply")
-    meshmod.poisson(pts_ply, raw, depth, trim=6.0)
+    # Apkirpimas švelnesnis (5 vietoj 6), o „ore“ laikomi tik > 1 m nuo 2DGS taškų nutolę paviršiai: po pastato
+    # atsikišusia dalimi ir prie kolonų nuotraukų mažai, taškai reti – smulkiu tinklu ten likdavo skylės
+    meshmod.poisson(pts_ply, raw, depth, trim=5.0)
     mesh = o3d.io.read_triangle_mesh(raw)
-    mesh = clean_mesh(mesh, cKDTree(P), max(0.5, 3 * voxel), max_faces=a.max_faces,
+    mesh = clean_mesh(mesh, cKDTree(P), max(1.0, 10 * voxel), max_faces=a.max_faces,
                       log=lambda m: print(m, flush=True))
     if len(mesh.triangles) < 100:
         raise RuntimeError("iš realistiško vaizdo nepavyko gauti 3D tinklo")
+    # Stiklo fasadų bangos išlyginamos išilgai aukštų (aukštų juostos, atbrailos lieka) – prieš tekstūrą, kad ji būtų
+    # uždėta jau ant tiesios sienos
+    try:
+        Vm = np.asarray(mesh.vertices)
+        planes = meshmod.wall_planes(Vm[:: max(1, len(Vm) // 3_000_000)], log=lambda m: print(m, flush=True))
+        if planes:
+            V2, nreg = meshmod.regularize_facades(Vm, planes)
+            mesh.vertices = o3d.utility.Vector3dVector(V2)
+            print("Fasadai išlyginti: %d viršūnių %d sienose" % (nreg, len(planes)), flush=True)
+    except Exception as e:  # pragma: no cover
+        print("Fasadų lyginimas nepavyko (%s) – paliekama kaip yra" % e, flush=True)
     plain = o3d.geometry.TriangleMesh(mesh.vertices, mesh.triangles)  # be spalvų / normalių – texrecon PLY skaitytuvui
     ply = os.path.join(work, "mesh.ply")
     o3d.io.write_triangle_mesh(ply, plain, write_ascii=False)
