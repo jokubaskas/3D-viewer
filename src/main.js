@@ -14,7 +14,7 @@ import { createOrthoUI } from './ortho/ui.js';
 import { createSplatUI } from './splat/ui.js';
 import { extractFromZipUrl, fetchDirect, DIRECT_MODEL, DIRECT_POINTS, WANT_MODEL, WANT_MODEL_GLB, WANT_POINTS } from './odm/results.js';
 import { whoAmI } from './portal/api.js';
-import { showLogin, showInvite, showDown, changePasswordDialog, logout } from './portal/auth.js';
+import { showLogin, showInvite, showDown, changePasswordDialog, mfaDialog, auditDialog, logout } from './portal/auth.js';
 import { createPortalUI } from './portal/ui.js';
 import { createHome } from './portal/home.js';
 import { createOrdersUI } from './portal/orders.js';
@@ -957,8 +957,10 @@ const odmUI = createOdmUI({
         $('#loading-text').textContent = `${tr('Atsisiunčiami rezultatai…')} ${(bytes / 1e6).toFixed(0)} MB`;
       };
       // Pirmiausia – tik reikalingi failai tiesiai iš serverio (dešimtys MB vietoj kelių GB all.zip)
-      let files = await fetchDirect(project.filesUrl, kind === 'points' ? DIRECT_POINTS : DIRECT_MODEL, progress);
-      if (!files && !project.downloadUrl) throw new Error(tr('Archyve nerastas 3D modelis'));
+      // 2DGS modelis (modelFilesUrl) – tik tiesiai; ODM all.zip jo neturi
+      const own = kind !== 'points' && project.modelFilesUrl;
+      let files = await fetchDirect(own || project.filesUrl, kind === 'points' ? DIRECT_POINTS : DIRECT_MODEL, progress);
+      if (!files && (own || !project.downloadUrl)) throw new Error(tr('Archyve nerastas 3D modelis'));
       if (!files) files = await extractFromZipUrl(project.downloadUrl, kind === 'points' ? WANT_POINTS : WANT_MODEL_GLB, progress);
       if (kind !== 'points' && !files.some((f) => /\.glb$/i.test(f.name))) files = await extractFromZipUrl(project.downloadUrl, WANT_MODEL, progress);
       if (!files.some((f) => /\.(obj|glb|laz|las)$/i.test(f.name))) throw new Error(tr(kind === 'points' ? 'Archyve nerasta taškų debesies' : 'Archyve nerastas 3D modelis'));
@@ -1153,6 +1155,8 @@ const closePages = () => {
     m.innerHTML = `<div class="small"><b>${escapeHtml(user.name || user.email)}</b><div class="muted">${escapeHtml(user.email)} · ${escapeHtml(tr(user.role === 'admin' ? 'administratorius' : 'klientas'))}</div></div>
       <button class="btn btn-ghost btn-sm" data-um="notify" aria-pressed="${user.notify !== false}">${icon(user.notify !== false ? 'check' : 'close')}${escapeHtml(tr(user.notify !== false ? 'Pranešimai el. paštu: įjungti' : 'Pranešimai el. paštu: išjungti'))}</button>
       <button class="btn btn-ghost btn-sm" data-um="pw">${icon('edit')}${escapeHtml(tr('Keisti slaptažodį'))}</button>
+      <button class="btn btn-ghost btn-sm" data-um="mfa">${icon(user.mfa ? 'check' : 'close')}${escapeHtml(tr(user.mfa ? 'Dviejų žingsnių prisijungimas: įjungtas' : 'Dviejų žingsnių prisijungimas: išjungtas'))}</button>
+      ${user.role === 'admin' ? `<button class="btn btn-ghost btn-sm" data-um="audit">${icon('report')}${escapeHtml(tr('Veiksmų žurnalas'))}</button>` : ''}
       <button class="btn btn-ghost btn-sm" data-um="out">${icon('logout')}${escapeHtml(tr('Atsijungti'))}</button>
       <div class="small muted" style="padding:2px 4px">${escapeHtml(tr('versija'))} ${escapeHtml(__APP_VERSION__)}</div>`;
     document.body.append(m);
@@ -1169,6 +1173,8 @@ const closePages = () => {
           })
           .catch((ex) => toast(ex.message, 'error'));
       else if (a === 'pw') changePasswordDialog(toast);
+      else if (a === 'mfa') mfaDialog(user, toast, (u) => (user.mfa = u.mfa));
+      else if (a === 'audit') auditDialog(toast);
       else if (a === 'out') logout();
       m.remove();
     });
@@ -1182,6 +1188,8 @@ const closePages = () => {
   });
   homeUI.open();
   booted();
+  // Administratorius be dviejų žingsnių prisijungimo – priminimas (programa pasiekiama iš interneto)
+  if (admin && !user.mfa) setTimeout(() => toast(tr('Saugumui įjunkite dviejų žingsnių prisijungimą: viršuje paspauskite savo vardą → „Dviejų žingsnių prisijungimas“.'), 'info', 12000), 1500);
 })();
 
 // Ar atidarytas kuris nors puslapis (ne 3D peržiūra) – antraštėje tada nerodomi 3D peržiūros mygtukai

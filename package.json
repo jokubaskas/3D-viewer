@@ -19,6 +19,7 @@
     "hls.js": "^1.7.4",
     "jspdf": "^4.2.1",
     "laz-perf": "^0.0.7",
+    "qrcode-generator": "2.0.4",
     "three": "^0.187.0",
     "three-mesh-bvh": "^0.9.18"
   },

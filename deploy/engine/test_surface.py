@@ -13,9 +13,10 @@ from scipy.spatial import cKDTree  # noqa: E402
 
 
 def test_fusion_voxel():
-    assert surface.fusion_voxel(0.01, 400.0) == pytest.approx(0.05)     # 400 m / 8000
-    assert surface.fusion_voxel(0.04, 50.0) == pytest.approx(0.08)      # 2 × tankis
-    assert surface.fusion_voxel(0.001, 10.0) == pytest.approx(0.03)     # ne smulkiau 3 cm
+    assert surface.fusion_voxel(0.063, 122.5) == pytest.approx(0.0378)  # BigODM: 0,6 × tankis (buvo 12,7 cm)
+    assert surface.fusion_voxel(0.01, 600.0) == pytest.approx(0.05)     # 600 m / 12000
+    assert surface.fusion_voxel(0.2, 50.0) == pytest.approx(0.06)       # ne stambiau 6 cm
+    assert surface.fusion_voxel(0.001, 10.0) == pytest.approx(0.025)    # ne smulkiau 2,5 cm
     assert surface.fusion_voxel(0.04, 50.0, voxel=0.05) == 0.05
 
 
@@ -187,12 +188,15 @@ assert all(os.path.exists(os.path.join(scene, f[:-4] + '.tiff')) for f in os.lis
 m = o3d.io.read_triangle_mesh(ply)
 V, F = np.asarray(m.vertices), np.asarray(m.triangles)
 args = sys.argv[4:]
-if '-L' in args:   # sujungtas parinkimas: nematomų (be nuotraukos) nelieka
-    assert (np.fromfile(args[args.index('-L') + 1], np.uint64) > 0).all()
+if '-L' in args:   # sujungtas parinkimas: nematomi (be nuotraukos) atskirti, po žymę kiekvienam trikampiui
+    L = np.fromfile(args[args.index('-L') + 1], np.uint64)
+    assert (L > 0).all() and len(L) == len(F)
 elif '--no_intermediate_results' not in args:
     lab = np.ones(len(F), np.uint64)
     if 'gauss_clamping' in args:
         lab[::5] = 0           # „stiklas“ – atmestos visos nuotraukos
+    else:
+        lab[::10] = 0          # nematomi nė vienos nuotraukos – spalva iš 2DGS
     lab.tofile(out + '_labeling.vec')
 Image.new('RGB', (8, 8), (90, 90, 90)).save(out + '_material0000_map_Kd.png')
 open(out + '.mtl', 'w').write('newmtl material0000\\nmap_Kd ' + os.path.basename(out) + '_material0000_map_Kd.png\\n')
@@ -216,6 +220,10 @@ with open(out + '.obj', 'w') as f:
     assert (out / "odm_georeferencing" / "coords.txt").is_file()
     assert not (out / "work").exists()
     meta = json.load(open(out / "meta.json"))
+    # Nematomi trikampiai neprarasti (ne skylės): galutiniame modelyje – visi trikampiai, tarp jų ir 2DGS spalvos lapas
+    import trimesh
+    glb = trimesh.load(out / "odm_texturing" / "odm_textured_model_geo.glb")
+    assert sum(len(g.faces) for g in glb.geometry.values()) == meta["faces"]
     assert meta["faces"] >= 100
     V = o3d.io.read_triangle_mesh(str(out / "surface_colors.ply")).vertices
     assert np.median(np.asarray(V)[:, 2]) == pytest.approx(1.0, abs=0.1)
@@ -258,3 +266,29 @@ def test_train_with_surface_queues_model_first(tmp_path, monkeypatch):
 def test_merge_labels():
     m = surface.merge_labels([3, 0, 2, 0], [1, 4, 1, 0])
     assert m.tolist() == [3, 4, 2, 0]
+
+
+def test_append_unseen_faces(tmp_path):
+    """Nematomi trikampiai pridedami prie OBJ su 2DGS spalva: viena spalva kiekvienam trikampiui, atskiras lapas."""
+    from PIL import Image
+    import texturing
+    Image.new("RGB", (8, 8), (90, 90, 90)).save(tmp_path / "t.png")
+    (tmp_path / "m.mtl").write_text("newmtl a\nmap_Kd t.png\n")
+    (tmp_path / "m.obj").write_text("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\n"
+                                    "usemtl a\nf 1/1/1 2/2/1 3/3/1\n")
+    V = np.array([[0, 0, 5], [1, 0, 5], [0, 1, 5], [1, 1, 5]], float)
+    C = np.array([[1, 0, 0], [1, 0, 0], [1, 0, 0], [0, 0, 1]], float)
+    n = surface.append_unseen_faces(str(tmp_path / "m.obj"), V, [[0, 1, 2], [1, 3, 2]], C)
+    assert n == 2
+    out = tmp_path / "o"
+    out.mkdir()
+    texturing.import_obj(str(tmp_path / "m.obj"), str(out / "x"), work=str(tmp_path), log=lambda m: None)
+    d = np.load(tmp_path / "texture_uv.npz")
+    assert len(d["F"]) == 3 and list(d["page"]) == [0, 1, 1]
+    assert np.allclose(d["V"][d["F"][1]], V[[0, 1, 2]])
+    import ortho
+    pages = {i: np.asarray(Image.open(str(p)).convert("RGB"), np.float32) for i, p in enumerate(d["pages"])}
+    c1 = ortho._sample(pages, np.array([1]), d["uv"][1, :1])[0]
+    c2 = ortho._sample(pages, np.array([1]), d["uv"][2, :1])[0]
+    assert c1[0] > 200 and c1[2] < 60          # raudonas (visos viršūnės raudonos)
+    assert np.allclose(c2, [170, 0, 85], atol=15)  # vidurkis: 2 raudonos + 1 mėlyna viršūnė

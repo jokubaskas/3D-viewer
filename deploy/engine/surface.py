@@ -38,9 +38,12 @@ def write_status(out_dir, **kw):
 
 # ---------------------------------------------------------------- be GPU (testuojama test_surface.py)
 def fusion_voxel(spacing, extent, voxel=0.0):
-    """Taškų vidurkinimo vokselis (m): ~2 ODM taškų debesies tankiai, ne smulkiau 3 cm ir ne daugiau kaip 8000 vokselių
-    per didžiausią scenos kraštinę (RAM ir Poisson gylis ≤ 13)."""
-    return float(voxel if voxel > 0 else max(0.03, 2.0 * spacing, extent / 8000.0))
+    """Taškų vidurkinimo vokselis (m): ~0,6 ODM taškų debesies tankio, 2,5–6 cm (anksčiau 2 × tankis – 12,7 cm:
+    fasadų detalės išnykdavo, paviršius banguotas) ir ne daugiau kaip 12 000 vokselių per didžiausią scenos kraštinę
+    (RAM ir Poisson gylis ≤ 13)."""
+    if voxel > 0:
+        return float(voxel)
+    return float(max(np.clip(0.6 * spacing, 0.025, 0.06), extent / 12000.0))
 
 
 def depth_points(depth, normals, colors, K, viewmat, stride=2, min_alpha=None, alpha=None):
@@ -142,9 +145,52 @@ def merge_labels(clamped, plain):
     return np.where(clamped > 0, clamped, plain)
 
 
-def texture_two_pass(tr, scene, ply, work, log=print, run=None):
+def append_unseen_faces(obj_path, V, F, C, cell=4, max_side=8192):
+    """Trikampiai, kurių nemato nė viena nuotrauka (ODM / texrecon juos dažo pilkai – „taškuoti“ ruožai ant stiklo, pastato
+    apačia), pridedami prie tekstūruoto OBJ su spalva iš 2DGS modelio: kiekvienam – vienspalvis langelis atskirame
+    tekstūros lape. V, C – viršūnės ir jų spalvos (0..1), F – tik šie trikampiai (viršūnių indeksai V)."""
+    from PIL import Image
+    F = np.asarray(F, np.int64)
+    if not len(F):
+        return 0
+    side = int(np.ceil(np.sqrt(len(F))))
+    cell = max(1, min(cell, max_side // max(1, side)))
+    if side * cell > max_side:   # labai daug – lieka tik tiek, kiek telpa
+        side = max_side // cell
+        F = F[: side * side]
+    col = (np.clip(np.asarray(C, np.float64)[F].mean(1), 0, 1) * 255).astype(np.uint8)
+    grid = np.zeros((side * side, 3), np.uint8)
+    grid[: len(F)] = col
+    img = np.repeat(np.repeat(grid.reshape(side, side, 3), cell, 0), cell, 1)
+    d = os.path.dirname(obj_path)
+    tex = os.path.splitext(os.path.basename(obj_path))[0] + "_unseen.png"
+    Image.fromarray(img).save(os.path.join(d, tex))
+    lines = open(obj_path).read().splitlines()
+    nv = sum(1 for l in lines if l.startswith("v "))
+    nt = sum(1 for l in lines if l.startswith("vt "))
+    mtl = next((l.split(None, 1)[1].strip() for l in lines if l.startswith("mtllib ")), None)
+    if mtl is None:
+        raise RuntimeError("OBJ be mtllib")
+    with open(os.path.join(d, mtl), "a") as f:
+        f.write("\nnewmtl atea_unseen\nKa 1 1 1\nKd 1 1 1\nmap_Kd %s\n" % tex)
+    k = np.arange(len(F))
+    u = ((k % side) + 0.5) / side
+    v = 1.0 - ((k // side) + 0.5) / side
+    used, inv = np.unique(F, return_inverse=True)
+    with open(obj_path, "a") as f:
+        f.write("\n")
+        f.writelines("v %.6f %.6f %.6f\n" % tuple(p) for p in np.asarray(V, np.float64)[used])
+        f.writelines("vt %.6f %.6f\n" % (a, b) for a, b in zip(u, v))
+        f.write("usemtl atea_unseen\n")
+        fi = inv.reshape(-1, 3) + nv + 1
+        f.writelines("f %d/%d %d/%d %d/%d\n" % (a, t, b, t, c, t) for (a, b, c), t in zip(fi, k + nt + 1))
+    return len(F)
+
+
+def texture_two_pass(tr, scene, ply, work, log=print, run=None, colors=None):
     """mvs-texturing dviem būdais: su gauss_clamping (išskirčių atmetimu) ir be jo; trikampiai, kuriems atmetimas
-    nepaliko nė vienos nuotraukos, imami iš antrojo. Grąžina tekstūruoto OBJ kelią."""
+    nepaliko nė vienos nuotraukos, imami iš antrojo. Trikampiai, kurių nemato nė viena nuotrauka, tekstūruojami ne
+    pilkai, o 2DGS spalva (colors – tinklo viršūnių spalvos 0..1). Grąžina tekstūruoto OBJ kelią."""
     run = run or (lambda cmd: subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL))
     base = [tr, scene, ply]
     common = ["-d", "gmi", "-t", "none", "--keep_unseen_faces"]
@@ -159,12 +205,29 @@ def texture_two_pass(tr, scene, ply, work, log=print, run=None):
     pl = os.path.join(work, "plain")
     run(base + [pl] + common + ["-o", "none"])
     lab = merge_labels(lab_gc, np.fromfile(pl + "_labeling.vec", np.uint64))
-    lab_file = os.path.join(work, "merged_labeling.vec")
-    lab.tofile(lab_file)
     log("Tekstūra: %.1f %% trikampių (stiklas) – iš geriausios nuotraukos, kiti – be judančių objektų"
         % (100 * float(np.mean((lab_gc == 0) & (lab > 0)))))
+    drop = lab == 0
+    hidden = None
+    if drop.any() and colors is not None:
+        # Nematomi trikampiai – atskirai (texrecon juos dažytų pilkai), vėliau pridedami su 2DGS spalva
+        import open3d as o3d
+        m = o3d.io.read_triangle_mesh(ply)
+        V, F = np.asarray(m.vertices).copy(), np.asarray(m.triangles).copy()
+        hidden = F[drop]
+        m.remove_triangles_by_mask(drop.tolist())
+        m.remove_unreferenced_vertices()
+        ply = os.path.join(work, "visible.ply")
+        o3d.io.write_triangle_mesh(ply, m, write_ascii=False)
+        lab = lab[~drop]
+    lab_file = os.path.join(work, "merged_labeling.vec")
+    lab.tofile(lab_file)
     fin = os.path.join(work, "m")
-    run(base + [fin, "-L", lab_file, "-t", "none", "--keep_unseen_faces", "--no_intermediate_results"])
+    run([tr, scene, ply, fin, "-L", lab_file, "-t", "none", "--keep_unseen_faces", "--no_intermediate_results"])
+    if hidden is not None:
+        n = append_unseen_faces(fin + ".obj", V, hidden, colors)
+        log("Nuotraukose nematomi trikampiai: %d (%.1f %%) – spalva iš 2DGS modelio, ne pilka"
+            % (n, 100 * float(drop.mean())))
     return fin + ".obj"
 
 
@@ -183,7 +246,7 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--max-size", type=int, default=1600, help="nuotraukų ilgesnė kraštinė mokant (px)")
-    ap.add_argument("--fuse-size", type=int, default=1200, help="gylių atvaizdavimo kraštinė (px)")
+    ap.add_argument("--fuse-size", type=int, default=2000, help="gylių atvaizdavimo kraštinė (px)")
     ap.add_argument("--cap", type=int, default=2_500_000, help="didžiausias splatų skaičius")
     ap.add_argument("--max-points", type=int, default=1_500_000)
     ap.add_argument("--depth-weight", type=float, default=0.3, help="gylio priežiūros iš ODM taškų svoris")
@@ -421,7 +484,9 @@ def main():
     write_status(a.out_dir, state="texturing", message="Tekstūra iš nuotraukų")
     scene = os.path.join(work, "scene")
     texturing.write_texrecon_scene(cams, scene)
-    obj = texture_two_pass(tr, scene, ply, os.path.join(work, "tex"), log=lambda m: print(m, flush=True))
+    # Viršūnių spalvos – artimiausio 2DGS taško (nematomiems trikampiams vietoj pilkos)
+    vcol = C[cKDTree(P).query(np.asarray(mesh.vertices), k=1)[1]] if len(P) else None
+    obj = texture_two_pass(tr, scene, ply, os.path.join(work, "tex"), log=lambda m: print(m, flush=True), colors=vcol)
     tex_dir = os.path.join(a.out_dir, "odm_texturing")
     os.makedirs(tex_dir, exist_ok=True)
     texturing.import_obj(obj, os.path.join(tex_dir, "odm_textured_model_geo"), log=lambda m: print(m, flush=True))

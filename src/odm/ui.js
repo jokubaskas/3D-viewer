@@ -744,7 +744,10 @@ export function createOdmUI(app) {
     const c = new NodeODM(serverFor(p), server.token);
     try {
       if (act === 'save') {
-        app.saveResults({ ...p, downloadUrl: c.downloadUrl(uuid), filesUrl: c.filesUrl(uuid) });
+        const sb = splatBase(server.url);
+        // Pagrindinis 3D modelis – 2DGS, jei sukurtas (ortofoto, DSM / DTM, taškai – iš ODM)
+        const modelFilesUrl = sb && splat.jobs[uuid]?.surface?.has_result ? `${sb}files/${uuid}/surface/` : null;
+        app.saveResults({ ...p, downloadUrl: c.downloadUrl(uuid), filesUrl: c.filesUrl(uuid), modelFilesUrl });
         return;
       }
       if (act === 'model' || act === 'points' || act === 'odm-model') {
@@ -752,7 +755,8 @@ export function createOdmUI(app) {
         const splatUrl = act !== 'points' && sb && splat.jobs[uuid]?.has_result ? `${sb}files/${uuid}/scene.spz` : null;
         // Pagrindinis 3D modelis – 2DGS, jei sukurtas; „ODM modelis“ – atsarginis
         if (act === 'model' && sb && splat.jobs[uuid]?.surface?.has_result) {
-          await app.openResult({ ...p, downloadUrl: null, filesUrl: `${sb}files/${uuid}/surface/`, splatUrl }, 'model');
+          // Modelis – 2DGS; ODM adresai lieka (išsaugojimo kortelėje – ortofoto, DSM / DTM, taškai)
+          await app.openResult({ ...p, downloadUrl: c.downloadUrl(uuid), filesUrl: c.filesUrl(uuid), modelFilesUrl: `${sb}files/${uuid}/surface/`, splatUrl }, 'model');
         } else {
           await app.openResult({ ...p, downloadUrl: c.downloadUrl(uuid), filesUrl: c.filesUrl(uuid), splatUrl }, act === 'points' ? 'points' : 'model');
         }
