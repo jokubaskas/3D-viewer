@@ -115,7 +115,7 @@ export function createOdmUI(app) {
       return `<div class="odm-splat small"><span>${t('Realistiškas vaizdas: {s}', { s: esc(t(j.state === 'training' ? 'mokoma' : j.state === 'exporting' ? 'įrašoma' : j.state === 'queued' ? 'eilėje' : j.state === 'waiting' ? 'laukiama ODM' : 'ruošiama')) })} ${pct} %${eta}</span><div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div><button class="btn btn-sm btn-ghost" data-pact="splat-cancel">${t('Atšaukti')}</button></div>`;
     }
     if (j?.state === 'error') return `<div class="odm-splat small bad">${t('Realistiškas vaizdas nepavyko: {e}', { e: esc(j.message || '') })} <button class="btn btn-sm btn-ghost" data-pact="splat-train">${t('Bandyti dar kartą')}</button></div>`;
-    if (j?.has_result) return `<div class="odm-splat small muted">${t('Realistiškas vaizdas paruoštas – rodomas kartu su 3D modeliu')}${j.splats ? ` (${t('{n} splatų', { n: nf(j.splats, 0) })})` : ''}</div>`;
+    if (j?.has_result) return `<div class="odm-splat small"><span class="muted">${t('Realistiškas vaizdas paruoštas – rodomas kartu su 3D modeliu')}${j.splats ? ` (${t('{n} splatų', { n: nf(j.splats, 0) })})` : ''}</span> <button class="btn btn-sm btn-ghost" data-pact="splat-train" title="${esc(t('Apmokyti iš naujo: jei 3D modelis (2DGS) jau sukurtas, realistiškas vaizdas remsis juo – mažiau „debesėlių“ prieš stiklo fasadus'))}">${t('Perdaryti realistišką vaizdą')}</button></div>`;
     return '';
   }
   // Pagrindinis 3D modelis – 2DGS (plokšti splatai → gyliai → Poisson tinklas → nuotraukų tekstūra). Kai jis yra,

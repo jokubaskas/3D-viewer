@@ -1592,6 +1592,8 @@ export const EN = {
   '3D modelio (2DGS) kūrimas pradėtas': '3D model (2DGS) started',
   'Atšaukti 3D modelio (2DGS) kūrimą?': 'Cancel building the 3D model (2DGS)?',
   'Meshroom (pašalintas)': 'Meshroom (removed)',
+  'Apmokyti iš naujo: jei 3D modelis (2DGS) jau sukurtas, realistiškas vaizdas remsis juo – mažiau „debesėlių“ prieš stiklo fasadus': 'Retrain: if the 3D model (2DGS) already exists, the realistic view will use it – fewer floaters in front of glass facades',
+  'Perdaryti realistišką vaizdą': 'Redo realistic view',
   'Kodas iš autentifikavimo programėlės': 'Code from the authenticator app',
   'Įveskite kodą iš autentifikavimo programėlės': 'Enter the code from the authenticator app',
   'Neteisingas kodas': 'Wrong code',
