@@ -121,7 +121,8 @@ def run(a):
     mesh = o3d.io.read_triangle_mesh(os.path.join(a.out_dir, "surface", "surface_colors.ply"))
     V, Fm = np.asarray(mesh.vertices), np.asarray(mesh.triangles)
     if len(Fm) < 100:
-        raise RuntimeError("3D modelio (2DGS) paviršius tuščias")
+        print("3D modelio (2DGS) paviršius be trikampių – mokoma laisvais splatais", flush=True)
+        return False
     C = np.asarray(mesh.vertex_colors) if mesh.has_vertex_colors() else None
     P, N, col, spacing = sample_surface(V, Fm, C, int(a.cap))
     print("Kamerų: %d, 2DGS paviršiaus trikampių: %d, splatų ant paviršiaus: %d (kas %.3f m)"
@@ -217,3 +218,4 @@ def run(a):
     if len(out["means"]) < 0.01 * len(P):
         raise RuntimeError("įrašant liko per mažai splatų (%d iš %d)" % (len(out["means"]), len(P)))
     write_result(a, out, cams, centers, t0)
+    return True

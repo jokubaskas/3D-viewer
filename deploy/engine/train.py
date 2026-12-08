@@ -129,7 +129,8 @@ def main():
     # ore ir dryžių iš mažai matytų kampų
     if not a.free and os.path.isfile(os.path.join(a.out_dir, "surface", "surface_colors.ply")):
         import train_bound
-        return train_bound.run(a)
+        if train_bound.run(a) is not False:
+            return
     write_status(a.out_dir, state="preparing", step=0, steps=a.steps, message="Ruošiamos nuotraukos ir taškai")
 
     from gsplat import rasterization
