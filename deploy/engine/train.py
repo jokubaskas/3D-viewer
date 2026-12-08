@@ -122,8 +122,15 @@ def main():
     ap.add_argument("--res-full", type=float, default=0.5, help="nuo tokios žingsnių dalies mokoma pilna raiška")
     ap.add_argument("--sh-reg", type=float, default=0.01, help="atspindžių (SH) koeficientų bauda – iš naujų kampų mažiau triukšmo")
     ap.add_argument("--device", default="cuda", help=argparse.SUPPRESS)  # testams: cpu
+    ap.add_argument("--free", action="store_true", help="laisvi splatai net jei 2DGS modelis yra (senas būdas)")
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True)
+    # Pagrindinis 3D modelis (2DGS) jau sukurtas – splatai pririšami prie jo paviršiaus (train_bound.py): be debesėlių
+    # ore ir dryžių iš mažai matytų kampų
+    if not a.free and os.path.isfile(os.path.join(a.out_dir, "surface", "surface_colors.ply")):
+        import train_bound
+        if train_bound.run(a) is not False:
+            return
     write_status(a.out_dir, state="preparing", step=0, steps=a.steps, message="Ruošiamos nuotraukos ir taškai")
 
     from gsplat import rasterization
@@ -341,6 +348,11 @@ def main():
     out = {k: v[near] for k, v in out.items()}
     if len(out["means"]) < 0.01 * n0:   # apsauga: sugedęs rezultatas nerodomas kaip „paruoštas“
         raise RuntimeError("įrašant liko per mažai splatų (%d iš %d) – rezultatas neįrašytas" % (len(out["means"]), n0))
+    write_result(a, out, cams, centers, t0)
+
+
+def write_result(a, out, cams, centers, t0):
+    """Splatai (means, scales – log, quats, opacities – logit, sh0, shN) → scene.spz, scene.ply, meta.json, būsena."""
     q = out["quats"] / np.linalg.norm(out["quats"], axis=1, keepdims=True)
     args = (out["means"], out["scales"], q, out["opacities"], out["sh0"][:, 0, :], out["shN"])
     splat_io.write_spz(os.path.join(a.out_dir, "scene.spz.tmp"), *args)
