@@ -74,6 +74,15 @@ class Images:
         return self.cache[i]
 
 
+def export_keep(opacities, log_scales, flat=False, max_ratio=50.0):
+    """Įrašomi splatai: matomi (neskaidrumas > 0,5 %) ir ne „adatos“. Be 2DGS – ilgiausia ašis / trumpiausia < 50;
+    su 2DGS splatai sąmoningai plokšti (storis ≈ 0), todėl tikrinamos tik dvi didžiausios ašys (ilgis / plotis) –
+    kitaip išmetami beveik visi (liko 84 iš 3 mln. – realistiškas vaizdas virto tašku)."""
+    sc = torch.exp(log_scales).sort(-1).values
+    small = sc[:, 1] if flat else sc[:, 0]
+    return (torch.sigmoid(opacities) > 0.005) & (sc[:, 2] / small.clamp_min(1e-8) < max_ratio)
+
+
 RES_LEVELS = (0.25, 1 / 3, 0.5, 2 / 3, 0.8, 1.0)  # raiškos lygiai (nuotraukų mastelis), kad gylio talpykla būtų nedidelė
 
 
@@ -322,14 +331,16 @@ def main():
 
     write_status(a.out_dir, state="exporting", message="Įrašomas rezultatas")
     with torch.no_grad():
-        sc = torch.exp(params["scales"])
-        keep = (torch.sigmoid(params["opacities"]) > 0.005) & (sc.max(-1).values / sc.min(-1).values.clamp_min(1e-8) < 50)
+        keep = export_keep(params["opacities"], params["scales"], flat=surf_xyz is not None)
+        keep &= torch.isfinite(params["means"]).all(-1)
         out = {k: v[keep].detach().cpu().numpy() for k, v in params.items()}
     # Splatai toli nuo bet kurio ODM taško ir tinklo – „debesėliai“ ore (dangus, atspindžiai): pašalinami
     far = max(0.5, 5 * spacing) if surf_xyz is not None else max(1.0, 8 * spacing)
     near = splat_io.near_points_mask(out["means"], keep_kd, far)
     print("Eksportas: pašalinta %d splatų ore (> %.1f m nuo ODM taškų ir tinklo) iš %d" % (int((~near).sum()), far, len(near)), flush=True)
     out = {k: v[near] for k, v in out.items()}
+    if len(out["means"]) < 0.01 * n0:   # apsauga: sugedęs rezultatas nerodomas kaip „paruoštas“
+        raise RuntimeError("įrašant liko per mažai splatų (%d iš %d) – rezultatas neįrašytas" % (len(out["means"]), n0))
     q = out["quats"] / np.linalg.norm(out["quats"], axis=1, keepdims=True)
     args = (out["means"], out["scales"], q, out["opacities"], out["sh0"][:, 0, :], out["shN"])
     splat_io.write_spz(os.path.join(a.out_dir, "scene.spz.tmp"), *args)

@@ -249,3 +249,15 @@ def test_mesh_gap_points(tmp_path):
     assert len(gap) > 400 and (gap[:, 2] > 0.5).all()  # tik sienos viršūnės
     assert len(splat_io.mesh_gap_points(cKDTree(ground), mv, 0.5, 100)) == 100
     assert splat_io.load_mesh_vertices(str(tmp_path / "nėra")) is None
+
+
+def test_export_keep_flat_splats():
+    """Su 2DGS plokšti splatai (storis ≈ 0) įrašomi; adatos (ilgos viena kryptimi) – ne; be 2DGS – kaip anksčiau."""
+    torch = pytest.importorskip("torch")
+    import train
+    log = torch.log(torch.tensor([[1.0, 1.0, 1e-4],     # plokščias diskas
+                                  [10.0, 0.05, 1e-4],   # adata (ilgis / plotis 200)
+                                  [1.0, 1.0, 0.5]]))    # įprastas
+    op = torch.zeros(3)
+    assert train.export_keep(op, log, flat=True).tolist() == [True, False, True]
+    assert train.export_keep(op, log, flat=False).tolist() == [False, False, True]
