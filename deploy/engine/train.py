@@ -105,6 +105,7 @@ def main():
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--max-points", type=int, default=1_500_000)
     ap.add_argument("--depth-weight", type=float, default=0.3, help="gylio priežiūros iš ODM taškų svoris (pradžioje)")
+    ap.add_argument("--flat-weight", type=float, default=0.1, help="plokštumo bauda (tik su 2DGS paviršiumi)")
     ap.add_argument("--max-ratio", type=float, default=10.0, help="didžiausias splato ilgio ir pločio santykis (adatos)")
     # Raiškos ir splatų kiekio tvarkaraštis (DashGaussian, CVPR 2025): pradžioje mokoma mažos raiškos nuotraukomis ir su
     # mažiau splatų (forma, spalvos), raiška ir splatų riba auga kartu, pilna raiška – nuo res_full žingsnių dalies
@@ -273,8 +274,16 @@ def main():
         # Atspindžiai švelnūs: kryptinė spalva išmokstama tik tiek, kiek tikrai matoma nuotraukose (iš kitų kampų – ramiau)
         if a.sh_reg > 0 and step >= 1000:
             loss = loss + a.sh_reg * (params["shN"] ** 2).mean()
-        # Adatos: splatas ne daugiau kaip max_ratio karto ilgesnis nei platus
-        loss = loss + 0.1 * torch.relu(sc.max(-1).values / sc.min(-1).values.clamp_min(1e-8) - a.max_ratio).mean()
+        if surf_xyz is None:
+            # Adatos: splatas ne daugiau kaip max_ratio karto ilgesnis nei platus
+            loss = loss + 0.1 * torch.relu(sc.max(-1).values / sc.min(-1).values.clamp_min(1e-8) - a.max_ratio).mean()
+        else:
+            # Su 2DGS paviršiumi – plokšti splatai („lapeliai“ ant sienos): storis (mažiausias mastelis) baudžiamas
+            # santykinai su pločiu. Mažai matytose vietose (fasadas, fotografuotas tik smailiu kampu) stori, ta kryptimi
+            # ištempti splatai iš kito kampo matosi kaip dryžiai. Adatos – tik pagal dvi didžiausias ašis
+            ss = sc.sort(-1).values
+            loss = loss + 0.1 * torch.relu(ss[:, 2] / ss[:, 1].clamp_min(1e-8) - a.max_ratio).mean()
+            loss = loss + a.flat_weight * (ss[:, 0] / ss[:, 1].clamp_min(1e-8)).mean()
         # Gylis iš ODM (santykinė paklaida langelio centre); svoris mažėja, kad pabaigoje nuotraukos lemtų detales
         if a.depth_weight > 0:
             dt = depth_target(i, H, W, Kc)
@@ -282,7 +291,9 @@ def main():
             ed = renders[0, c0::DEPTH_CELL, c0::DEPTH_CELL, 3][: dt.shape[0], : dt.shape[1]]
             m = torch.isfinite(dt) & (alphas[0, c0::DEPTH_CELL, c0::DEPTH_CELL, 0][: dt.shape[0], : dt.shape[1]] > 0.5)
             if m.any():
-                wd = a.depth_weight * (0.1 + 0.9 * (1 - step / a.steps))
+                # Be 2DGS – svoris mažėja iki 10 % (pabaigoje detales lemia nuotraukos); su 2DGS – iki 50 %: mažai
+                # matytose vietose splatai neatitolsta nuo tikros sienos
+                wd = a.depth_weight * ((0.1 if surf_xyz is None else 0.5) + (0.9 if surf_xyz is None else 0.5) * (1 - step / a.steps))
                 loss = loss + wd * ((ed[m] - dt[m]).abs() / dt[m]).mean()
         loss.backward()
         for opt in optimizers.values():
