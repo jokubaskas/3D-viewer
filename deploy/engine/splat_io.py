@@ -143,6 +143,31 @@ def load_mesh_vertices(task_dir, max_points=1_000_000, seed=0):
     return xyz if len(xyz) else None
 
 
+def load_surface_points(out_dir, max_points=1_500_000, seed=0):
+    """Pagrindinio 3D modelio (2DGS, <out_dir>/surface/surface_colors.ply) viršūnės ir spalvos arba (None, None).
+    Šio modelio sienos tiesios ir stiklas atkurtas – realistiškas vaizdas juo remiasi (pradžia, gylis, valymas)."""
+    p = os.path.join(out_dir, "surface", "surface_colors.ply")
+    if not os.path.isfile(p):
+        return None, None
+    try:
+        v = read_ply_vertices(p)
+    except (ValueError, KeyError, OSError):
+        return None, None
+    xyz = np.stack([v["x"], v["y"], v["z"]], 1).astype(np.float32)
+    names = v.dtype.names
+    if all(c in names for c in ("red", "green", "blue")):
+        rgb = np.stack([v["red"], v["green"], v["blue"]], 1).astype(np.float32)
+        rgb /= 255.0 if rgb.max() > 1.0 else 1.0
+    else:
+        rgb = np.full_like(xyz, 0.5)
+    ok = np.isfinite(xyz).all(1)
+    xyz, rgb = xyz[ok], rgb[ok]
+    if len(xyz) > max_points:
+        idx = np.random.default_rng(seed).choice(len(xyz), max_points, replace=False)
+        xyz, rgb = xyz[idx], rgb[idx]
+    return (xyz, rgb) if len(xyz) else (None, None)
+
+
 def mesh_gap_points(points_kd, mesh_xyz, gap, max_points):
     """Tinklo viršūnės, toliau nei `gap` m nuo bet kurio debesies taško (sienos be taškų), ne daugiau `max_points`."""
     d, _ = points_kd.query(mesh_xyz, k=1, distance_upper_bound=gap * 2)

@@ -142,7 +142,7 @@ def test_app_train_status(tmp_path, monkeypatch):
     assert c.get("/jobs").json() == []
 
 
-@pytest.mark.parametrize("with_mesh", [False, True])
+@pytest.mark.parametrize("with_mesh", [False, True, "surface"])
 def test_train_pipeline_with_fake_rasterizer(tmp_path, monkeypatch, with_mesh):
     """train.py logika be GPU: gsplat pakeičiamas paprastu (diferencijuojamu) imitaciniu atvaizdavimu.
     Tikrinama: kameros, gylio taikiniai, nuostoliai, eksporto valymas (splatai ore), meta.json su pradiniu vaizdu."""
@@ -192,6 +192,15 @@ def test_train_pipeline_with_fake_rasterizer(tmp_path, monkeypatch, with_mesh):
                            np.zeros(len(wall)), z, np.zeros((len(wall), 0, 3)))
         n_extra = len(wall)
     out_dir = tmp_path / "out"
+    if with_mesh == "surface":  # pagrindinis 3D modelis (2DGS) jau sukurtas: jo viršūnės tampa splatais ir neišmetamos
+        surf = np.c_[np.full(300, 40.0), np.linspace(-10, 10, 300), np.linspace(2, 12, 300)].astype(np.float32)
+        z = np.zeros((len(surf), 3), np.float32)
+        os.makedirs(out_dir / "surface")
+        splat_io.write_ply(str(out_dir / "surface" / "surface_colors.ply"), surf, z, np.tile([1, 0, 0, 0], (len(surf), 1)),
+                           np.zeros(len(surf)), z, np.zeros((len(surf), 0, 3)))
+        xs, _ = splat_io.load_surface_points(str(out_dir))
+        assert len(xs) == 300
+        n_extra += len(surf)
     import importlib
     import train
     importlib.reload(train)

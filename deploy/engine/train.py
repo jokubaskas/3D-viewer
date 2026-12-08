@@ -154,6 +154,16 @@ def main():
             d, _ = cKDTree(xyz).query(xyz, k=4)
         keep_kd = cKDTree(np.concatenate([xyz, mesh_xyz]))
         print("ODM tinklo viršūnių: %d, iš jų be debesies taškų (stiklas): %d" % (len(mesh_xyz), len(gap)), flush=True)
+    # Pagrindinis 3D modelis (2DGS), jei jau sukurtas: jo paviršius – tikslesnis už ODM (tiesios stiklo sienos). Jo
+    # viršūnės papildo pradinius taškus ir gylio priežiūrą, o eksportuojant splatai toli nuo jo ir ODM taškų
+    # („debesėliai“ prieš fasadą) šalinami griežčiau
+    surf_xyz, surf_rgb = splat_io.load_surface_points(a.out_dir, max(1, a.max_points))
+    if surf_xyz is not None:
+        xyz = np.concatenate([xyz, surf_xyz])
+        rgb = np.concatenate([rgb, surf_rgb])
+        d, _ = cKDTree(xyz).query(xyz, k=4)
+        keep_kd = cKDTree(np.concatenate([keep_kd.data, surf_xyz]))
+        print("2DGS modelio taškų: %d – realistiškas vaizdas remiasi juo" % len(surf_xyz), flush=True)
     dist = np.sqrt((d[:, 1:] ** 2).mean(1)).clip(1e-3, scene_scale * 0.01)
     n = len(xyz)
     deg = a.sh_degree
@@ -305,7 +315,7 @@ def main():
         keep = (torch.sigmoid(params["opacities"]) > 0.005) & (sc.max(-1).values / sc.min(-1).values.clamp_min(1e-8) < 50)
         out = {k: v[keep].detach().cpu().numpy() for k, v in params.items()}
     # Splatai toli nuo bet kurio ODM taško ir tinklo – „debesėliai“ ore (dangus, atspindžiai): pašalinami
-    far = max(1.0, 8 * spacing)
+    far = max(0.5, 5 * spacing) if surf_xyz is not None else max(1.0, 8 * spacing)
     near = splat_io.near_points_mask(out["means"], keep_kd, far)
     print("Eksportas: pašalinta %d splatų ore (> %.1f m nuo ODM taškų ir tinklo) iš %d" % (int((~near).sum()), far, len(near)), flush=True)
     out = {k: v[near] for k, v in out.items()}
