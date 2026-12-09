@@ -122,12 +122,13 @@ def main():
     ap.add_argument("--res-full", type=float, default=0.5, help="nuo tokios žingsnių dalies mokoma pilna raiška")
     ap.add_argument("--sh-reg", type=float, default=0.01, help="atspindžių (SH) koeficientų bauda – iš naujų kampų mažiau triukšmo")
     ap.add_argument("--device", default="cuda", help=argparse.SUPPRESS)  # testams: cpu
-    ap.add_argument("--free", action="store_true", help="laisvi splatai net jei 2DGS modelis yra (senas būdas)")
+    ap.add_argument("--bound", action="store_true", help="eksperimentinis: splatai pririšti prie 2DGS paviršiaus")
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True)
-    # Pagrindinis 3D modelis (2DGS) jau sukurtas – splatai pririšami prie jo paviršiaus (train_bound.py): be debesėlių
-    # ore ir dryžių iš mažai matytų kampų
-    if not a.free and os.path.isfile(os.path.join(a.out_dir, "surface", "surface_colors.ply")):
+    # Eksperimentinis (išjungtas): splatai pririšti prie 2DGS paviršiaus (train_bound.py). BigODM: be laisvo tankinimo
+    # splatų tankis visur ~10 cm – detalės išsiliejo (l1 0,09–0,15 vietoj ~0,04), pakraščiuose – ištempti „spinduliai“.
+    # Numatytai – laisvi splatai su 2DGS pagrindu (gylis, plokštumas, valymas)
+    if a.bound and os.path.isfile(os.path.join(a.out_dir, "surface", "surface_colors.ply")):
         import train_bound
         if train_bound.run(a) is not False:
             return
