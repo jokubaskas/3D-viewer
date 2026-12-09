@@ -487,6 +487,15 @@ def main():
             print("Fasadai išlyginti: %d viršūnių %d sienose" % (nreg, len(planes)), flush=True)
     except Exception as e:  # pragma: no cover
         print("Fasadų lyginimas nepavyko (%s) – paliekama kaip yra" % e, flush=True)
+    # Plokšti stogai ir parapetų viršus – suvedami į savo aukštį (nelygus, „margas“ parapeto kraštas)
+    try:
+        mesh.compute_vertex_normals()
+        V3, nlev, nflat = meshmod.flatten_roofs(np.asarray(mesh.vertices), np.asarray(mesh.vertex_normals))
+        if nflat:
+            mesh.vertices = o3d.utility.Vector3dVector(V3)
+            print("Stogai išlyginti: %d viršūnių %d lygiuose" % (nflat, nlev), flush=True)
+    except Exception as e:  # pragma: no cover
+        print("Stogų lyginimas nepavyko (%s) – paliekama kaip yra" % e, flush=True)
     plain = o3d.geometry.TriangleMesh(mesh.vertices, mesh.triangles)  # be spalvų / normalių – texrecon PLY skaitytuvui
     ply = os.path.join(work, "mesh.ply")
     o3d.io.write_triangle_mesh(ply, plain, write_ascii=False)

@@ -35,7 +35,9 @@ UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 SAFE_NAME = re.compile(r"^[\w\-. ()\[\]]{1,200}$", re.UNICODE)
 UPLOAD_EXT = (".jpg", ".jpeg", ".tif", ".tiff", ".png", ".txt", ".geojson", ".json")
 HERE = os.path.dirname(os.path.abspath(__file__))
-SPLAT_STEPS_HIGH = 30000
+# Realistiško vaizdo mokymas: 20 000 žingsnių (buvo 30 000; su 2DGS pagrindu forma žinoma iš anksto, todėl
+# pakanka mažiau) – kartu su mažesne splatų riba ir raiška ~1 val. vietoj ~3 val.
+SPLAT_STEPS_HIGH = 20000
 VERSION = "1.0"
 
 QUEUED, RUNNING, FAILED, COMPLETED, CANCELED = 10, 20, 30, 40, 50
@@ -108,7 +110,7 @@ class Jobs:
             with self.lock:
                 self.cur = {"kind": kind, "uuid": uuid, "p": None, "started": time.time()}
             try:
-                p = STARTERS[kind](uuid, args)
+                p = globals()[STARTERS[kind]](uuid, args)
             except Exception as e:  # netikėta klaida paleidžiant
                 _fail(kind, uuid, str(e))
                 p = None
@@ -120,7 +122,7 @@ class Jobs:
                 self.cur["p"] = p
             code = p.wait()
             try:
-                FINISHERS[kind](uuid, code, args)
+                globals()[FINISHERS[kind]](uuid, code, args)
             finally:
                 with self.lock:
                     self.cur = None
@@ -810,8 +812,9 @@ def finish_surface(uuid, code, args):
                               message="Atšaukta" if cancelled else "Nutrūko (kodas %s)" % code)
 
 
-STARTERS = {"pipeline": start_pipeline, "splat": start_splat, "surface": start_surface}
-FINISHERS = {"pipeline": finish_pipeline, "splat": finish_splat, "surface": finish_surface}
+# Darbų funkcijos – pagal vardą (paieška vykdymo metu: testuose pakeistos funkcijos naudojamos ir per eilę)
+STARTERS = {"pipeline": "start_pipeline", "splat": "start_splat", "surface": "start_surface"}
+FINISHERS = {"pipeline": "finish_pipeline", "splat": "finish_splat", "surface": "finish_surface"}
 
 
 class SurfaceReq(BaseModel):
@@ -832,6 +835,21 @@ def surface(r: SurfaceReq):
     _write_surface_status(r.uuid, state="preparing", step=0, steps=r.steps, message="Eilėje", started=time.time())
     JOBS.add("surface", r.uuid, {"steps": r.steps})
     return _surface_status(r.uuid)
+
+
+@app.get("/logs")
+def logs(uuid: str, lines: int = 120):
+    """Paskutinės 3D modelio (2DGS) ir realistiško vaizdo mokymo žurnalų eilutės (programos „Žurnalas“)."""
+    _check(uuid)
+    out = {}
+    for key, path in (("surface", os.path.join(_surface_dir(uuid), "surface.log")),
+                      ("splat", os.path.join(DATA, uuid, "train.log"))):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                out[key] = [l.rstrip("\n") for l in f.readlines()[-max(1, min(int(lines), 1000)):]]
+        except OSError:
+            out[key] = []
+    return out
 
 
 @app.post("/surface/cancel")

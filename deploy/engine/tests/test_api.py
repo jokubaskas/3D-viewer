@@ -110,7 +110,7 @@ def test_full_cycle_high_trains_splat(client):
     t0 = time.time()
     while not c.splats and time.time() - t0 < 10:
         time.sleep(0.1)
-    assert c.splats and c.splats[0][0] == u and c.splats[0][1]["auto"] and c.splats[0][1]["steps"] == 30000
+    assert c.splats and c.splats[0][0] == u and c.splats[0][1]["auto"] and c.splats[0][1]["steps"] == appmod.SPLAT_STEPS_HIGH
     time.sleep(0.3)
     j = {x["uuid"]: x for x in c.get("/jobs").json()}
     assert j[u]["has_result"]
@@ -196,7 +196,7 @@ def test_train_wait_odm_starts_after_meshing(client, monkeypatch):
     t0 = time.time()
     while not c.splats and time.time() - t0 < 5:
         time.sleep(0.05)
-    assert c.splats == [(u, {"steps": 30000, "auto": True})]
+    assert c.splats == [(u, {"steps": appmod.SPLAT_STEPS_HIGH, "auto": True})]
 
 
 def test_train_wait_odm_cancel(client, monkeypatch):

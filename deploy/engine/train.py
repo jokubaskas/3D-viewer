@@ -109,8 +109,8 @@ def main():
     ap.add_argument("--task-dir", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--steps", type=int, default=30000)
-    ap.add_argument("--max-size", type=int, default=2400, help="nuotraukų ilgesnė kraštinė mokant (px)")
-    ap.add_argument("--cap", type=int, default=3_000_000, help="didžiausias splatų skaičius")
+    ap.add_argument("--max-size", type=int, default=2000, help="nuotraukų ilgesnė kraštinė mokant (px)")
+    ap.add_argument("--cap", type=int, default=2_000_000, help="didžiausias splatų skaičius (buvo 3 mln. – ~3 val.)")
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--max-points", type=int, default=1_500_000)
     ap.add_argument("--depth-weight", type=float, default=0.3, help="gylio priežiūros iš ODM taškų svoris (pradžioje)")
@@ -175,7 +175,7 @@ def main():
     # Pagrindinis 3D modelis (2DGS), jei jau sukurtas: jo paviršius – tikslesnis už ODM (tiesios stiklo sienos). Jo
     # viršūnės papildo pradinius taškus ir gylio priežiūrą, o eksportuojant splatai toli nuo jo ir ODM taškų
     # („debesėliai“ prieš fasadą) šalinami griežčiau
-    surf_xyz, surf_rgb = splat_io.load_surface_points(a.out_dir, max(1, a.max_points))
+    surf_xyz, surf_rgb = splat_io.load_surface_points(a.out_dir, max(1, a.max_points // 2))
     if surf_xyz is not None:
         xyz = np.concatenate([xyz, surf_xyz])
         rgb = np.concatenate([rgb, surf_rgb])
