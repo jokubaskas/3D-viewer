@@ -59,7 +59,7 @@ def test_sample_surface_area_weighted():
 
 
 def test_train_dispatches_to_bound(tmp_path, monkeypatch):
-    """train.py: jei 2DGS modelis yra – mokoma ant jo paviršiaus; splatai lieka ant plokštumos z = 1."""
+    """train.py --bound: jei 2DGS modelis yra – mokoma ant jo paviršiaus; splatai lieka ant plokštumos z = 1."""
     import test_splat_io
 
     def rasterization(means, quats, scales, opacities, colors, viewmats, Ks, width, height, render_mode="RGB", **kw):
@@ -82,7 +82,7 @@ def test_train_dispatches_to_bound(tmp_path, monkeypatch):
     import train
     importlib.reload(train)
     monkeypatch.setattr(sys, "argv", ["train.py", "--task-dir", str(task), "--out-dir", str(out), "--steps", "60",
-                                      "--device", "cpu", "--max-size", "200", "--cap", "3000"])
+                                      "--device", "cpu", "--max-size", "200", "--cap", "3000", "--bound"])
     train.main()
     st = json.load(open(out / "status.json"))
     assert st["state"] == "done", st
