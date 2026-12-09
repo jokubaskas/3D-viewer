@@ -800,6 +800,12 @@ export function createOdmUI(app) {
             lines = await c.output(uuid, -60).catch(() => c.output(uuid, 0));
             lines = Array.isArray(lines) ? lines.slice(-60) : [];
           }
+          // 3D modelio (2DGS) ir realistiško vaizdo eiga – iš variklio (anksčiau – tik komandine eilute)
+          if (splat.available) {
+            const extra = await splatApi(`logs?uuid=${encodeURIComponent(uuid)}&lines=60`).catch(() => null);
+            const part = (title, l) => (l?.length ? ['', `— ${t(title)} —`, ...l.filter((x) => x.trim())] : []);
+            lines = [...lines, ...part('3D modelis (2DGS)', extra?.surface), ...part('Realistiškas vaizdas', extra?.splat)];
+          }
           pre.textContent = lines.join('\n') || '(tuščia)';
           pre.scrollTop = pre.scrollHeight;
         }

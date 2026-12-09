@@ -471,6 +471,47 @@ def regularize_facades(V, planes, band=1.2, cell=0.1, window=10.0, margin=1.0):
     return V, int(done.sum())
 
 
+def flatten_roofs(V, normals, above=3.0, band=0.12, min_count=2000, bin_size=0.04, min_nz=0.7, max_levels=20):
+    """Plokšti stogai ir parapetų viršus: horizontalūs paviršiai (normalė beveik vertikali) ≥ above m virš žemės
+    sugrupuojami pagal aukštį (histogramos smailės su ≥ min_count viršūnių), o jų viršūnės iki band m nuo lygio
+    suvedamos į jį (mediana). Nuolydžio stogai (smailės nėra) ir žemė nekeičiami. Grąžina (naujas V, lygių sk.,
+    pakeistų viršūnių sk.)."""
+    V = np.asarray(V, np.float64).copy()
+    nz = np.abs(np.asarray(normals, np.float64)[:, 2])
+    z = V[:, 2]
+    ground = np.percentile(z, 10)
+    cand = (nz >= min_nz) & (z > ground + above)
+    if cand.sum() < min_count:
+        return V, 0, 0
+    zc = z[cand]
+    lo = zc.min()
+    idx = np.floor((zc - lo) / bin_size).astype(int)
+    hist = np.bincount(idx)
+    w = max(1, int(round(band / bin_size)))
+    # Lygio „svoris“ – viršūnių skaičius ±band aplink (slenkanti suma)
+    win = np.convolve(hist, np.ones(2 * w + 1, int), mode="same")
+    order = np.argsort(-win)
+    used = np.zeros(len(win), bool)
+    levels = []
+    for b in order:
+        if win[b] < min_count or len(levels) >= max_levels:
+            break
+        if used[max(0, b - 2 * w):b + 2 * w + 1].any():
+            continue
+        used[b] = True
+        levels.append(lo + (b + 0.5) * bin_size)
+    changed = 0
+    done = np.zeros(len(V), bool)
+    for lv in levels:
+        sel = cand & ~done & (np.abs(z - lv) < band)
+        if sel.sum() < min_count:
+            continue
+        V[sel, 2] = float(np.median(z[sel]))
+        done |= sel
+        changed += int(sel.sum())
+    return V, len(levels), changed
+
+
 def save_planes(path, planes, keep=4000):
     """Sienų plokštumos tekstūrai (kiekvienos – iki keep taškų jos ribai nusakyti)."""
     rng = np.random.default_rng(0)

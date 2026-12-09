@@ -315,3 +315,47 @@ def test_facade_waves_removed():
     assert n > len(wall) * 0.6
     assert np.std(resid) < 0.5 * np.std(wave[mid])
     assert np.allclose(V2[: len(ground)], ground)
+
+
+def test_logs_endpoint(tmp_path, monkeypatch):
+    """/logs: paskutinės 2DGS ir realistiško vaizdo žurnalų eilutės; nėra – tušti sąrašai; blogas ID – 400."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("SPLAT_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("ENGINE_DATA", str(tmp_path / "engine"))
+    monkeypatch.setenv("ODM_DATA", str(tmp_path / "odm"))
+    import importlib
+    import app
+    importlib.reload(app)
+    u = "aaaaaaaa-1111-2222-3333-444444444444"
+    (tmp_path / "data" / u / "surface").mkdir(parents=True)
+    (tmp_path / "data" / u / "surface" / "surface.log").write_text("".join("eil %d\n" % i for i in range(200)))
+    c = TestClient(app.app)
+    r = c.get("/logs", params={"uuid": u, "lines": 5}).json()
+    assert r["surface"] == ["eil 195", "eil 196", "eil 197", "eil 198", "eil 199"] and r["splat"] == []
+    assert c.get("/logs", params={"uuid": "../x"}).status_code == 400
+
+
+def test_flatten_roofs():
+    """Banguotas plokščias stogas (30 m) ir parapetas (31 m) suvedami į savo aukštį; žemė ir siena nekeičiamos."""
+    import mesh as meshmod
+    rng = np.random.default_rng(0)
+    gx, gy = np.meshgrid(np.arange(0, 60, 0.2), np.arange(0, 60, 0.2))
+    ground = np.c_[gx.ravel(), gy.ravel(), 0.3 * np.sin(gx.ravel() / 5)]           # nelygi žemė
+    rx, ry = np.meshgrid(np.arange(20, 40, 0.1), np.arange(20, 40, 0.1))
+    roof = np.c_[rx.ravel(), ry.ravel(), 30 + rng.normal(0, 0.04, rx.size)]
+    px = np.arange(20, 40, 0.02)
+    par = np.c_[np.r_[px, px], np.r_[np.full(len(px), 20.0), np.full(len(px), 40.0)], 31 + rng.normal(0, 0.04, 2 * len(px))]
+    wz = np.arange(0, 30, 0.1)
+    wall = np.c_[np.full(len(wz), 20.0), np.full(len(wz), 30.0), wz]
+    V = np.concatenate([ground, roof, par, wall])
+    N = np.zeros_like(V)
+    N[:, 2] = 1
+    N[-len(wall):] = [1, 0, 0]
+    V2, nlev, n = meshmod.flatten_roofs(V, N, min_count=500)
+    r2 = V2[len(ground):len(ground) + len(roof), 2]
+    p2 = V2[len(ground) + len(roof):len(ground) + len(roof) + len(par), 2]
+    lv_r, lv_p = np.median(r2), np.median(p2)
+    assert nlev >= 2 and abs(lv_r - 30) < 0.01 and abs(lv_p - 31) < 0.01
+    assert np.mean(r2 == lv_r) > 0.99 and np.mean(p2 == lv_p) > 0.99   # išskyrus retas > band išskirtis
+    assert np.allclose(V2[:len(ground)], ground) and np.allclose(V2[-len(wall):], wall)
