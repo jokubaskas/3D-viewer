@@ -148,11 +148,15 @@ export class AiClient {
   }
 
   // ---------------------------------------------------------------- kelių valymo patikra
-  /** Drono nuotrauka (statmenai žemyn) → langeliai, išvada, sniego / ženklinimo kaukės. gsd – m/px šio vaizdo. */
-  snow(blob, gsd, { signal } = {}) {
+  /** Drono nuotrauka (statmenai žemyn) → kelias / šaligatvis (OSM), sniegas, ženklinimas, išvada.
+   *  gsd – m/px šio vaizdo; lat, lon – nuotraukos centras; heading – viršaus kryptis (°). */
+  snow(blob, gsd, { lat, lon, heading = 0, signal } = {}) {
     const fd = new FormData();
     fd.append('image', blob, 'photo.jpg');
-    if (gsd > 0) fd.append('gsd', String(gsd));
+    fd.append('gsd', String(gsd));
+    fd.append('lat', String(lat));
+    fd.append('lon', String(lon));
+    fd.append('heading', String(heading));
     return this._req('snow', { method: 'POST', body: fd, signal });
   }
 
