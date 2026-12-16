@@ -243,3 +243,16 @@ def write_spz(path, means, scales, quats, opacities, sh0, shN, sh_degree=None):
     with gzip.open(path, "wb", compresslevel=6) as f:
         for p in parts:
             f.write(p)
+
+
+RES_LEVELS = (0.25, 1 / 3, 0.5, 2 / 3, 0.8, 1.0)  # raiškos lygiai (nuotraukų mastelis), kad gylio talpykla būtų nedidelė
+
+
+def res_scale(step, steps, r0=0.25, full=0.5):
+    """Nuotraukų mastelis žingsniui: auga eksponentiškai nuo r0 iki 1 per pirmą full žingsnių dalį, suapvalinamas žemyn
+    iki RES_LEVELS lygio (ne mažiau kaip r0)."""
+    end = full * steps
+    if r0 >= 1 or step >= end:
+        return 1.0
+    s = r0 * (1.0 / r0) ** (step / end)
+    return max([l for l in RES_LEVELS if l <= s + 1e-9] or [r0])

@@ -59,7 +59,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy scipy trimesh pytest
+      - run: pip install numpy scipy trimesh pillow pytest
       - run: pytest -q deploy/odm
       - name: patch.py tinka užfiksuotai ODM versijai
         run: |
