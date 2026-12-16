@@ -85,7 +85,7 @@ def ensure() -> dict:
 
 
 def segment(img: np.ndarray, prompts: list, threshold: float = 0.3) -> dict:
-    """RGB nuotrauka → {aprašymas: [bool kaukės – po vieną kiekvienam rastam objektui]}. Vaizdo požymiai skaičiuojami vieną kartą visiems aprašymams."""
+    """RGB nuotrauka → {aprašymas: [(bool kaukė, balas) – po vieną kiekvienam rastam objektui]}. Vaizdo požymiai skaičiuojami vieną kartą visiems aprašymams."""
     import torch
     from PIL import Image
 
@@ -99,7 +99,7 @@ def segment(img: np.ndarray, prompts: list, threshold: float = 0.3) -> dict:
             ti = proc(text=p, return_tensors="pt")
             o = model(vision_embeds=ve, input_ids=ti["input_ids"].to(dev), attention_mask=ti["attention_mask"].to(dev))
             r = proc.post_process_instance_segmentation(o, threshold=threshold, mask_threshold=0.5, target_sizes=sizes)[0]
-            out[p] = [mk.cpu().numpy().astype(bool) for mk in r["masks"]]
+            out[p] = [(mk.cpu().numpy().astype(bool), float(sc)) for mk, sc in zip(r["masks"], r["scores"])]
     if dev == "cuda":
         torch.cuda.empty_cache()
     return out

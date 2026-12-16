@@ -79,6 +79,29 @@ def test_fog_snow_detection():
     assert m[40:200, 260:340].sum() > 0                             # perėja – ženklinimas
 
 
+def test_competing_prompts_reject_grass_and_parking():
+    m = sam_masks()
+    m["snow-covered sidewalk"] = [(box_(190, 230), 0.4)]
+    m["snow-covered grass"] = [(box_(185, 232), 0.7)]             # tą pačią juostą „apsnigta veja“ aprašo geriau
+    m["road"] = [(box_(230, 370), 0.8), (box_(420, 520), 0.3)]
+    m["parking lot"] = [(box_(410, 600), 0.6)]                     # pravažiavimas aikštelėje – ne kelias
+    road, walk = snow.surfaces(m, GSD)
+    assert not walk[:, 195:225].any() and walk[:, 375:405].all()
+    assert road[:, 240:360].all() and not road[:, 430:510].any()
+    m["road"].append((box_(370, 410), 0.3))                        # „kelias“, kurį geriau paaiškina „šaligatvis“
+    m["sidewalk"] = [(box_(370, 410), 0.6)]
+    road, walk = snow.surfaces(m, GSD)
+    assert not road[:, 375:405].any() and walk[:, 375:405].all()
+
+
+def test_vehicle_size_filter():
+    assert snow.vehicle_size_ok([0, 0, 90, 36], GSD)                # 4,5 × 1,8 m
+    assert not snow.vehicle_size_ok([0, 0, 600, 500], GSD)          # 30 × 25 m – klaidinga dėžutė
+    img, cars = scene()
+    r = snow.analyze(img, GSD, sam_masks(), cars + [[0, 0, 600, 400]])
+    assert r["vehicles"] == 1 and r["summary"]["road"]["area_m2"] > 100
+
+
 def test_no_road_means_none():
     img, _ = scene()
     r = snow.analyze(img, GSD, {p: np.zeros((H, W), bool) for p in snow.PROMPTS})
