@@ -147,6 +147,20 @@ export class AiClient {
     return res.blob();
   }
 
+  // ---------------------------------------------------------------- kelių valymo patikra
+  /** Drono nuotrauka (statmenai žemyn) → langeliai, išvada, sniego / ženklinimo kaukės. gsd – m/px šio vaizdo. */
+  snow(blob, gsd, { signal } = {}) {
+    const fd = new FormData();
+    fd.append('image', blob, 'photo.jpg');
+    if (gsd > 0) fd.append('gsd', String(gsd));
+    return this._req('snow', { method: 'POST', body: fd, signal });
+  }
+
+  /** Gatvių pavadinimai taškams [[lat, lon], …] (serverio OSM duomenys). */
+  streets(points) {
+    return this._req('streets', { method: 'POST', body: JSON.stringify({ points }), headers: { 'Content-Type': 'application/json' } });
+  }
+
   // ---------------------------------------------------------------- savi modeliai
   models() {
     return this._req('models');

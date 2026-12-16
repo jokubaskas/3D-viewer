@@ -11,6 +11,7 @@ import { createOdmUI } from './odm/ui.js';
 import { createLiveUI } from './live/ui.js';
 import { createPlanUI } from './plan/ui.js';
 import { createOrthoUI } from './ortho/ui.js';
+import { createSnowUI } from './snow/ui.js';
 import { createSplatUI } from './splat/ui.js';
 import { extractFromZipUrl, fetchDirect, DIRECT_MODEL, DIRECT_POINTS, WANT_MODEL, WANT_MODEL_GLB, WANT_POINTS } from './odm/results.js';
 import { whoAmI } from './portal/api.js';
@@ -1023,6 +1024,9 @@ const planUI = createPlanUI({ toast });
 const orthoApp = { toast, uploadToPortal: null };
 const orthoUI = createOrthoUI(orthoApp);
 const splatUI = createSplatUI({ toast });
+// Kelių valymo patikra (drono nuotraukos → AI: nuvalyta / nenuvalyta); įkėlimas klientui – per portalą
+const snowApp = { toast, loading: (on, text, p) => setLoading(on, text, p), ai: () => aiClient(), publish: null };
+const snowUI = createSnowUI(snowApp);
 function openOrthoPage(o, opts) {
   if (odmUI.isOpen) odmUI.close();
   liveUI.close();
@@ -1058,6 +1062,7 @@ const closePages = () => {
   portalUI?.close();
   ordersUI?.close();
   orthoUI.close();
+  snowUI.close();
   homeUI?.close();
 };
 (async () => {
@@ -1081,9 +1086,12 @@ const closePages = () => {
     openStream: (item) => (odmUI.isOpen && odmUI.close(), planUI.close(), liveUI.openItem(item)),
     lastModelFiles: () => lastOpenedFiles,
     openOrtho: (o) => openOrthoPage(o),
+    openInspection: (it) => (closePages(), snowUI.openItem(it)),
+    newInspection: () => (closePages(), snowUI.open()),
     toLks94: user.role === 'admin' ? async (blob, name) => (await aiClient()).toLks94(blob, name) : undefined,
   });
   if (user.role === 'admin') orthoApp.uploadToPortal = (o) => portalUI.publishOrtho(o);
+  if (user.role === 'admin') snowApp.publish = (o) => portalUI.publishInspection(o);
   liveUI.setPortal({ role: user.role, portal: portalUI });
   const admin = user.role === 'admin';
   const portalTab = (tab) => () => (closePages(), portalUI.open(tab));
@@ -1099,6 +1107,8 @@ const closePages = () => {
         { id: 'plan', icon: 'map', title: 'Skrydžio planas', desc: 'Maršrutas, aukštis pagal GSD, eksportas į pultą', run: () => (closePages(), planUI.open()) },
         { id: 'stream', icon: 'live', title: 'Gyvos transliacijos', desc: 'Dronai, kameros, AI aptikimas, įrašai, diab', run: () => (closePages(), liveUI.open()) },
         { id: 'ortho', icon: 'layers', title: 'Ortofoto žemėlapiai', desc: 'Peržiūra, matavimai ir priskyrimas klientams', run: portalTab('ortho') },
+        { id: 'snow', icon: 'check', title: 'Kelių valymo patikra', desc: 'AI iš drono nuotraukų: ar nuvalyti keliai, šaligatviai ir matomas ženklinimas', run: () => (closePages(), snowUI.open()) },
+        { id: 'inspection', icon: 'map', title: 'Kelių patikros klientams', desc: 'Įkeltos patikros ir priskyrimas klientams', run: portalTab('inspection') },
         { id: 'report', icon: 'report', title: 'Ataskaitos', desc: 'Klientams skirtos ataskaitos', run: portalTab('report') },
         { id: 'recording', icon: 'record', title: 'Įrašai', desc: 'AI įrašai ir vaizdo medžiaga klientams', run: portalTab('recording') },
         { id: 'clients', icon: 'user', title: 'Klientai', desc: 'Paskyros, kvietimai ir prieigos', run: portalTab('clients') },
@@ -1108,6 +1118,7 @@ const closePages = () => {
         { id: 'model', icon: 'cube', title: 'Mano 3D modeliai', desc: 'Peržiūra ir matavimai', run: portalTab('model') },
         { id: 'stream', icon: 'live', title: 'Mano gyvos transliacijos', desc: 'Tiesioginis vaizdas ir AI aptikimas', run: () => (closePages(), liveUI.open()) },
         { id: 'ortho', icon: 'layers', title: 'Mano ortofoto žemėlapiai', desc: 'Žemėlapio peržiūra ir matavimai', run: portalTab('ortho') },
+        { id: 'inspection', icon: 'map', title: 'Mano kelių patikros', desc: 'Nuvalytos ir nenuvalytos vietos žemėlapyje', run: portalTab('inspection') },
         { id: 'report', icon: 'report', title: 'Mano ataskaitos', desc: 'Peržiūra ir atsisiuntimas', run: portalTab('report') },
         { id: 'recording', icon: 'record', title: 'Mano įrašai', desc: 'Vaizdo įrašai ir duomenys', run: portalTab('recording') },
       ];

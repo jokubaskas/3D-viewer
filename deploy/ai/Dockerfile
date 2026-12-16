@@ -29,6 +29,9 @@ RUN pip freeze | grep -iE '^(torch|torchvision)==' > /tmp/torch.txt \
   && pip install --no-cache-dir -c /tmp/torch.txt --extra-index-url ${TORCH_INDEX} open_clip_torch==4.2.2 transformers sentencepiece \
   && python -c "import open_clip; open_clip.create_model_and_transforms('ViT-B-16-SigLIP2-256', pretrained='webli'); open_clip.get_tokenizer('ViT-B-16-SigLIP2-256')"
 
+# Kelių valymo patikra: gatvių pavadinimai iš OpenStreetMap duomenų serveryje (pyosmium, BSD; scipy – BSD)
+RUN pip install --no-cache-dir osmium==4.3.2 scipy
+
 # C kompiliatorius: mokant GPU, PyTorch (Triton) vietoje kompiliuoja pagalbinius modulius – be jo
 # „RuntimeError: Failed to find C compiler“. Atskiras sluoksnis gale – kad nereikėtų iš naujo siųstis PyTorch.
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
@@ -36,6 +39,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
 
 ENV ATEA_AI_MODELS=/models ATEA_AI_DETECTOR=${DETECTOR} HF_HUB_OFFLINE=1 CC=gcc
 WORKDIR /app
-COPY app.py train.py vehicle.py vehicle_models.json regitra_models.py /app/
+COPY app.py train.py vehicle.py vehicle_models.json regitra_models.py snow.py streets.py /app/
 EXPOSE 8000
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
