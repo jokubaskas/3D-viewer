@@ -1,9 +1,10 @@
 """Kelių ir šaligatvių valymo patikra drono nuotraukose (statmenai žemyn).
 
   1. Kur kelias ir kur šaligatvis – nustatoma iš pačios nuotraukos: SAM 3 (sam3seg.py) pagal tekstą „road“,
-     „snow-covered road“, „sidewalk“, „snow-covered sidewalk“. Apsnigto kelio dalys prijungiamos, kai liečia kelią;
+     „snow-covered road“, „sidewalk“, „snow-covered sidewalk“; „snow-covered grass“, „snowbank“, „parking lot“ –
+     konkurentai: jei jie tą pačią vietą aprašo geriau, ji atmetama. Apsnigto kelio dalys prijungiamos, kai liečia kelią;
      šaligatviu laikomos tik siauros (≤ 5,5 m) juostos netoli kelio – plačios vejos ir aikštės atmetamos;
-  2. automobiliai (RF-DETR) išimami – baltas automobilis nėra sniegas;
+  2. automobiliai (RF-DETR, tik realaus dydžio dėžutės) išimami – baltas automobilis nėra sniegas;
   3. sniegas – šviesūs, mažai spalvoti plotai (ryškumas normalizuojamas pagal nuotrauką – rūke ir prieblandoje
      taip pat), platesni nei 0,6 m; plonos šviesios linijos kelyje (perėjos, juostos) – ženklinimas, ne sniegas.
 Rezultatas – kelio ir šaligatvio nuvalytas plotas (%), ~5 m langeliai (kur nenuvalyta) ir nuotraukos išvada.
@@ -17,7 +18,8 @@ import cv2
 import numpy as np
 
 GROUPS = ("road", "sidewalk")
-PROMPTS = ["road", "snow-covered road", "sidewalk", "snow-covered sidewalk"]
+NEGATIVE = ["snow-covered grass", "snowbank", "parking lot"]   # ne kelias ir ne šaligatvis – konkurentai
+PROMPTS = ["road", "snow-covered road", "sidewalk", "snow-covered sidewalk"] + NEGATIVE
 TILE_M = 5.0          # langelio kraštinė žemėje, m
 CLEAR_MAX = 0.15      # langelio sniego dalis: iki – nuvalyta
 SNOW_MIN = 0.40       # nuo – nenuvalyta
@@ -41,8 +43,11 @@ def _disk(r: float):
 
 # ---------------------------------------------------------------------------- kelias ir šaligatvis
 def _instances(v) -> list:
-    """Aprašymo rezultatas: objektų kaukių sąrašas (SAM 3) arba viena bendra kaukė."""
-    return [np.asarray(x, bool) for x in v] if isinstance(v, (list, tuple)) else [np.asarray(v, bool)]
+    """Aprašymo rezultatas → [(bool kaukė, patikimumas)]. Priima SAM 3 objektų sąrašą [(kaukė, balas)],
+    kaukių sąrašą arba vieną bendrą kaukę (balas 1)."""
+    if not isinstance(v, (list, tuple)):
+        v = [v]
+    return [(np.asarray(x[0], bool), float(x[1])) if isinstance(x, tuple) else (np.asarray(x, bool), 1.0) for x in v]
 
 
 def _wide_frac(m: np.ndarray, r: float):
@@ -51,23 +56,46 @@ def _wide_frac(m: np.ndarray, r: float):
     return float(wide.sum()) / max(1, int(m.sum())), wide
 
 
+def _beaten(m: np.ndarray, score: float, rivals: list, cover: float) -> bool:
+    """Ar objektą geriau paaiškina kitas aprašymas: konkurentas uždengia ≥ cover jo ploto ir turi didesnį balą."""
+    a = max(1, int(m.sum()))
+    return any(s > score and float((m & r).sum()) / a >= cover for r, s in rivals)
+
+
 def surfaces(masks: dict, gsd: float):
-    """SAM 3 objektai {aprašymas: [bool kaukės]} → kelio ir šaligatvio kaukės (uint8 0/1)."""
-    shape = next((i[0].shape for i in map(_instances, masks.values()) if i), (1, 1))
+    """SAM 3 objektai {aprašymas: [(kaukė, balas)]} → kelio ir šaligatvio kaukės (uint8 0/1).
+
+    Aprašymai konkuruoja: apsnigta veja, sniego pylimas ar automobilių aikštelė su didesniu balu tą pačią vietą
+    atmeta (iš viršaus apsnigtas šaligatvis ir veja atrodo vienodai – sprendžia, kuris aprašymas tinka geriau);
+    „kelio“ objektas, kurį geriau paaiškina „šaligatvis“, laikomas šaligatviu."""
+    inst = {k: _instances(v) for k, v in masks.items()}
+    shape = next((i[0][0].shape for i in inst.values() if i), (1, 1))
+    neg = [x for k in NEGATIVE for x in inst.get(k, [])]
+    walk_in = [x for k in ("sidewalk", "snow-covered sidewalk") for x in inst.get(k, [])]
     road = np.zeros(shape, np.uint8)
-    for m in _instances(masks.get("road", [])):
+    walk_from_road = []
+    for m, sc in inst.get("road", []):
+        if _beaten(m, sc, neg, 0.6):
+            continue
+        if _beaten(m, sc, walk_in, 0.6):
+            walk_from_road.append((m, sc))
+            continue
         road |= m.astype(np.uint8)
     r_wide = WALK_MAX_W / 2 / gsd
     if road.any():
         near_road = cv2.dilate(road, _disk(1.0 / gsd)) > 0
         # apsnigtas kelias – tik platus objektas (siauras – greičiau šaligatvis), liečiantis kelią (ne veja toliau)
-        for m in _instances(masks.get("snow-covered road", [])):
+        for m, sc in inst.get("snow-covered road", []):
+            if _beaten(m, sc, neg, 0.6):
+                continue
             m = m.astype(np.uint8) & (1 - road)
             if m.sum() and (near_road & (m > 0)).any() and _wide_frac(m, r_wide)[0] >= 0.5:
                 road |= m
     road = cv2.morphologyEx(road, cv2.MORPH_CLOSE, _disk(0.5 / gsd))
     walk = np.zeros(shape, np.uint8)
-    for m in _instances(masks.get("sidewalk", [])) + _instances(masks.get("snow-covered sidewalk", [])):
+    for m, sc in walk_in + walk_from_road:
+        if _beaten(m, sc, neg, 0.5):
+            continue  # apsnigta veja / pylimas / aikštelė
         m = m.astype(np.uint8) & (1 - road)
         if not m.sum():
             continue
@@ -170,13 +198,21 @@ def _png_b64(mask: np.ndarray, max_side: int = 800) -> str:
     return base64.b64encode(buf.tobytes()).decode()
 
 
+def vehicle_size_ok(box, gsd: float) -> bool:
+    """Ar dėžutė realaus transporto priemonės dydžio (iki autobuso / vilkiko ~20 m). Klaidingos didelės dėžutės
+    (pvz. žiedo sala) kitaip „išpjautų“ kelią."""
+    w, h = (box[2] - box[0]) * gsd, (box[3] - box[1]) * gsd
+    return max(w, h) <= 20 and w * h <= 120 and min(w, h) >= 0.8
+
+
 def analyze(img: np.ndarray, gsd: float, masks: dict, vehicles: Optional[list] = None) -> dict:
     """img – RGB; gsd – m/px šio vaizdo; masks – SAM 3 kaukės (PROMPTS); vehicles – automobilių dėžutės [x1, y1, x2, y2]."""
     h, w = img.shape[:2]
     road, walk = surfaces(masks, gsd)
     veh = np.zeros((h, w), np.uint8)
     pad = 0.3 / gsd
-    for x1, y1, x2, y2 in vehicles or []:
+    vehicles = [b for b in vehicles or [] if vehicle_size_ok(b, gsd)]
+    for x1, y1, x2, y2 in vehicles:
         cv2.rectangle(veh, (int(x1 - pad), int(y1 - pad)), (int(x2 + pad), int(y2 + pad)), 1, -1)
     road &= 1 - veh
     walk &= 1 - veh
