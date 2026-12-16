@@ -19,6 +19,14 @@ const FILTERS = [
   { id: 'partial', label: 'Iš dalies' },
   { id: 'ok', label: 'Nuvalyta' },
 ];
+// Pažymėjimo įrankiai (reikšmės – kaip serveryje: 1 kelias, 2 šaligatvis, 3 kita, 0 – trintukas)
+const PAINT = [
+  { v: 1, label: 'Kelias', color: '#22c55e' },
+  { v: 2, label: 'Šaligatvis', color: '#d946ef' },
+  { v: 3, label: 'Ne kelias', color: '#f97316' },
+  { v: 0, label: 'Trintukas', color: '' },
+];
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const verdictOf = (p) => (p.error ? 'error' : p.result?.summary?.verdict || 'wait');
 const colorOf = (p) => VERDICT[verdictOf(p)]?.color || '#8a9399';
 const coordText = (p) => {
@@ -183,6 +191,7 @@ export function createSnowUI(app) {
             <button class="btn btn-outline btn-sm" data-sa="csv">${icon('table')}CSV</button>
             <button class="btn btn-outline btn-sm" data-sa="geojson">${icon('map')}GeoJSON</button>
             ${!viewer && app.publish ? `<button class="btn btn-outline btn-sm" data-sa="publish">${icon('send')}${esc(t('Įkelti klientui'))}</button>` : ''}
+            ${!viewer ? `<button class="btn btn-outline btn-sm" data-sa="reanalyze">${icon('refresh')}${esc(t('Perskaičiuoti visas'))}</button>` : ''}
             ${!viewer && photos.some((p) => p.retry) ? `<button class="btn btn-outline btn-sm" data-sa="retry">${icon('refresh')}${esc(t('Pakartoti nepavykusias'))}</button>` : ''}
           </div>` : ''}
       </div>
@@ -228,6 +237,7 @@ export function createSnowUI(app) {
     else if (a === 'geojson') download(new Blob([JSON.stringify(toGeoJson(photos), null, 1)], { type: 'application/geo+json' }), `${fname()}.geojson`);
     else if (a === 'publish') publish();
     else if (a === 'retry') analyzeAll(photos.filter((p) => p.retry));
+    else if (a === 'reanalyze') analyzeAll(photos.filter((p) => p.blob || p.file));
   });
   $('#sn-file').addEventListener('change', (e) => {
     const files = [...e.target.files].filter((f) => /\.jpe?g$/i.test(f.name) || f.type === 'image/jpeg');
@@ -346,6 +356,7 @@ export function createSnowUI(app) {
     selected = p;
     map.redraw();
     const s = p.result?.summary;
+    const teach = !viewer && !!p.blob && !!p.result && !run;
     const d = document.createElement('dialog');
     d.className = 'dialog sn-dialog';
     const v = verdictOf(p);
@@ -364,7 +375,7 @@ export function createSnowUI(app) {
             ${['road', 'sidewalk'].map((g) => `<tr><td>${esc(t(g === 'road' ? 'Kelias' : 'Šaligatvis'))}</td>${s[g]?.cleared_pct != null ? `<td>${s[g].area_m2 != null ? `${nf(s[g].area_m2)} m²` : '—'}</td><td>${s[g].snow_m2 != null ? `${nf(s[g].snow_m2)} m²` : '—'}</td><td><b>${nf(s[g].cleared_pct)} %</b></td>` : `<td colspan="3" class="muted">${esc(t('nerasta'))}</td>`}</tr>`).join('')}
           </table>
           <p>${esc(t('Ženklinimas matomas'))}: <b>${s.markings?.road_clear_tiles ? esc(t('{a} iš {b} nuvalytų kelio langelių', { a: s.markings.with_markings, b: s.markings.road_clear_tiles })) : '—'}</b></p>` : ''}
-          ${p.result ? `<p class="muted">${esc(t('Kelias ir šaligatviai atpažinti iš nuotraukos (SAM 3). Automobilių neįskaičiuota: {v}.', { v: p.result.vehicles ?? 0 }))}</p>` : ''}
+          ${p.result ? `<p class="muted">${esc(p.result.source === 'learned' ? t('Kelias ir šaligatviai atpažinti pagal jūsų pažymėjimus (išmokta iš {n} nuotraukų). Automobilių neįskaičiuota: {v}.', { n: p.result.learned_images ?? '?', v: p.result.vehicles ?? 0 }) : t('Kelias ir šaligatviai atpažinti iš nuotraukos (SAM 3). Automobilių neįskaičiuota: {v}.', { v: p.result.vehicles ?? 0 }))}</p>` : ''}
           <div class="sn-layers">
             ${p.result?.road_mask ? `<label class="check"><input type="checkbox" data-l="road" checked /> <i style="background:#ffc800"></i>${esc(t('Kelias'))}</label>
             <label class="check"><input type="checkbox" data-l="walk" checked /> <i style="background:#00c8ff"></i>${esc(t('Šaligatvis'))}</label>` : ''}
@@ -374,6 +385,20 @@ export function createSnowUI(app) {
           </div>
           <p class="muted">${esc(t('Langelio spalva: žalia – nuvalyta, oranžinė – iš dalies, raudona – sniegas.'))}</p>
           ${p.result?.gsd ? `<p class="muted">${esc(t('Raiška: {g} cm/px', { g: nf(p.result.gsd * 100, 1) }))}</p>` : ''}
+          ${teach ? `<div class="sn-teach">
+            <p><b>${esc(t('Taisyti atpažinimą'))}</b></p>
+            <p class="muted">${esc(t('Teptuku pažymėkite kelią, šaligatvį ir tai, kas nėra nei kelias, nei šaligatvis (veja, pylimas, aikštelė). Užtenka kelių štrichų – AI išmoks ir pritaikys visai nuotraukai bei kitoms nuotraukoms.'))}</p>
+            <div class="seg sn-tools">
+              ${PAINT.map((x) => `<button type="button" data-tool="${x.v}">${x.color ? `<i style="background:${x.color}"></i>` : ''}${esc(t(x.label))}</button>`).join('')}
+            </div>
+            <label class="sn-brush">${esc(t('Teptukas'))} <input type="range" data-brush min="0.5" max="6" step="0.5" value="1.5" /> <span data-brush-v></span></label>
+            <div class="pane-actions">
+              <button class="btn btn-primary btn-sm" type="button" data-teach="save" disabled>${icon('check')}${esc(t('Išsaugoti ir perskaičiuoti'))}</button>
+              <button class="btn btn-outline btn-sm" type="button" data-teach="clear">${esc(t('Išvalyti štrichus'))}</button>
+            </div>
+            <p class="muted" data-teach-msg></p>
+            <button class="btn btn-ghost btn-sm" type="button" data-teach="reset">${esc(t('Pamiršti viską, kas išmokta'))}</button>
+          </div>` : ''}
         </div>
       </div>`;
     document.body.append(d);
@@ -400,6 +425,7 @@ export function createSnowUI(app) {
     cv.height = img.naturalHeight;
     const g = cv.getContext('2d');
     const R = p.result;
+    let overlayFn = null;
     const sx = R ? cv.width / R.width : 1, sy = R ? cv.height / R.height : 1;
     const draw = () => {
       const on = (k) => d.querySelector(`[data-l=${k}]`)?.checked;
@@ -430,9 +456,177 @@ export function createSnowUI(app) {
       g.globalAlpha = 0.9;
       if (marksL && on('marks')) g.drawImage(marksL, 0, 0, cv.width, cv.height);
       g.globalAlpha = 1;
+      overlayFn?.(g);
     };
     draw();
     d.querySelectorAll('[data-l]').forEach((x) => x.addEventListener('change', draw));
+    if (teach) setupTeach(d, p, cv, draw, (fn) => (overlayFn = fn));
+  }
+
+  // ---------------------------------------------------------------- pažymėjimai (AI mokymas)
+  /** Teptukas ant nuotraukos: klasės masyvas lab (0 – nepažymėta, 1 – kelias, 2 – šaligatvis, 3 – kita) ir jo vaizdas. */
+  async function setupTeach(d, p, cv, redraw, setOverlay) {
+    const W = cv.width, H = cv.height;
+    const lab = new Uint8Array(W * H);
+    const sc = document.createElement('canvas');
+    sc.width = W;
+    sc.height = H;
+    const sg = sc.getContext('2d');
+    let tool = null;
+    let dirty = false;
+    let brushM = 1.5;
+    const gsd = p.result?.gsd ? (p.result.gsd * p.result.width) / W : p.gsd || 0.05;
+    const msg = d.querySelector('[data-teach-msg]');
+    const saveBtn = d.querySelector('[data-teach=save]');
+    const brushV = d.querySelector('[data-brush-v]');
+    const setBrush = () => (brushV.textContent = `${nf(brushM, 1)} m`);
+    setBrush();
+    setOverlay((g) => {
+      g.globalAlpha = 0.75;
+      g.drawImage(sc, 0, 0);
+      g.globalAlpha = 1;
+    });
+    redraw();
+    const colorOfClass = Object.fromEntries(PAINT.filter((x) => x.v).map((x) => [x.v, x.color]));
+    const markDirty = () => {
+      dirty = true;
+      saveBtn.disabled = false;
+    };
+    // anksčiau išsaugoti štrichai
+    try {
+      const ai = await app.ai();
+      const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await p.blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const png = await ai.snowLabelsGet(sha);
+      if (png && d.open) {
+        const bmp = await createImageBitmap(png);
+        const tmp = document.createElement('canvas');
+        tmp.width = W;
+        tmp.height = H;
+        const tg = tmp.getContext('2d');
+        tg.drawImage(bmp, 0, 0, W, H);
+        const src = tg.getImageData(0, 0, W, H).data;
+        const out = sg.createImageData(W, H);
+        for (let i = 0; i < W * H; i++) {
+          const c = src[i * 4];
+          if (c < 1 || c > 3) continue;
+          lab[i] = c;
+          const [r, g, b] = hexRgb(colorOfClass[c]);
+          out.data.set([r, g, b, 255], i * 4);
+        }
+        sg.putImageData(out, 0, 0);
+        msg.textContent = t('Įkelti ankstesni šios nuotraukos štrichai.');
+        redraw();
+      }
+    } catch {
+      /* be ankstesnių štrichų */
+    }
+
+    const stamp = (x, y) => {
+      const r = Math.max(1, brushM / gsd / 2);
+      const x0 = Math.max(0, Math.floor(x - r)), x1 = Math.min(W - 1, Math.ceil(x + r));
+      const y0 = Math.max(0, Math.floor(y - r)), y1 = Math.min(H - 1, Math.ceil(y + r));
+      for (let yy = y0; yy <= y1; yy++)
+        for (let xx = x0; xx <= x1; xx++) if ((xx - x) ** 2 + (yy - y) ** 2 <= r * r) lab[yy * W + xx] = tool;
+      sg.globalCompositeOperation = tool ? 'source-over' : 'destination-out';
+      sg.fillStyle = tool ? colorOfClass[tool] : '#000';
+      sg.beginPath();
+      sg.arc(x, y, r, 0, Math.PI * 2);
+      sg.fill();
+      sg.globalCompositeOperation = 'source-over';
+    };
+    let last = null;
+    let raf = 0;
+    const pos = (e) => {
+      const b = cv.getBoundingClientRect();
+      return [((e.clientX - b.left) / b.width) * W, ((e.clientY - b.top) / b.height) * H];
+    };
+    const line = ([x, y]) => {
+      if (last) {
+        const step = Math.max(1, brushM / gsd / 4);
+        const n = Math.ceil(Math.hypot(x - last[0], y - last[1]) / step);
+        for (let k = 1; k <= n; k++) stamp(last[0] + ((x - last[0]) * k) / n, last[1] + ((y - last[1]) * k) / n);
+      } else stamp(x, y);
+      last = [x, y];
+      markDirty();
+      if (!raf) raf = requestAnimationFrame(() => ((raf = 0), redraw()));
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      if (tool == null) return;
+      e.preventDefault();
+      cv.setPointerCapture(e.pointerId);
+      last = null;
+      line(pos(e));
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (tool == null || !cv.hasPointerCapture(e.pointerId)) return;
+      line(pos(e));
+    });
+    const end = () => (last = null);
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+
+    d.querySelectorAll('[data-tool]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const v = +b.dataset.tool;
+        tool = tool === v ? null : v;
+        d.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', +x.dataset.tool === tool));
+        cv.classList.toggle('sn-painting', tool != null);
+      }),
+    );
+    d.querySelector('[data-brush]').addEventListener('input', (e) => {
+      brushM = +e.target.value;
+      setBrush();
+    });
+    d.querySelector('[data-teach=clear]').addEventListener('click', () => {
+      lab.fill(0);
+      sg.clearRect(0, 0, W, H);
+      markDirty();
+      redraw();
+    });
+    d.querySelector('[data-teach=reset]').addEventListener('click', async () => {
+      if (!confirm(t('Pamiršti visus pažymėjimus visose nuotraukose? Vėl bus naudojamas tik bendras AI modelis.'))) return;
+      try {
+        await (await app.ai()).snowLabelsReset();
+        msg.textContent = t('Išmokta pamiršta. Perskaičiuokite nuotraukas mygtuku „Perskaičiuoti visas“.');
+      } catch (e) {
+        app.toast(e.message, 'error', 9000);
+      }
+    });
+    d.addEventListener('cancel', (e) => {
+      if (dirty && !confirm(t('Štrichai neišsaugoti. Uždaryti?'))) e.preventDefault();
+    });
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      msg.textContent = t('Išsaugoma ir mokomasi…');
+      try {
+        const ai = await app.ai();
+        const tmp = document.createElement('canvas');
+        tmp.width = W;
+        tmp.height = H;
+        const tg = tmp.getContext('2d');
+        const im = tg.createImageData(W, H);
+        for (let i = 0; i < W * H; i++) {
+          const c = lab[i];
+          im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = c;
+          im.data[i * 4 + 3] = 255;
+        }
+        tg.putImageData(im, 0, 0);
+        const png = await new Promise((res) => tmp.toBlob(res, 'image/png'));
+        const r = await ai.snowLabels(p.blob, png, p.name);
+        dirty = false;
+        msg.textContent = t('Išmokta iš {n} nuotraukų. Perskaičiuojama…', { n: r.learned?.images ?? 0 });
+        p.result = await ai.snow(p.blob, p.gsd, { lat: p.lat, lon: p.lon });
+        p.street = p.result.street || p.street;
+        render();
+        d.close();
+        showDetail(p);
+        if (photos.length > 1) app.toast(t('Kitoms nuotraukoms pritaikykite mygtuku „Perskaičiuoti visas“.'), 'info', 7000);
+      } catch (e) {
+        msg.textContent = '';
+        saveBtn.disabled = false;
+        app.toast(e.message, 'error', 9000);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- portalas

@@ -84,17 +84,40 @@ def ensure() -> dict:
     return {"status": _state["status"], "message": _state["message"]}
 
 
-def segment(img: np.ndarray, prompts: list, threshold: float = 0.3) -> dict:
-    """RGB nuotrauka → {aprašymas: [(bool kaukė, balas) – po vieną kiekvienam rastam objektui]}. Vaizdo požymiai skaičiuojami vieną kartą visiems aprašymams."""
+def vision(img: np.ndarray):
+    """Vaizdo požymiai (skaičiuojami vieną kartą: tekstiniams aprašymams ir apmokomai galvutei)."""
     import torch
     from PIL import Image
 
     proc, model, dev, dtype = _state["model"]
     inp = proc(images=Image.fromarray(img), return_tensors="pt")
-    sizes = inp["original_sizes"].tolist()
-    out = {}
     with torch.inference_mode():
         ve = model.get_vision_features(pixel_values=inp["pixel_values"].to(dev, dtype))
+    return ve, inp["original_sizes"].tolist()
+
+
+def pixel_features(ve) -> np.ndarray:
+    """Taško požymiai tinklelyje GRID×GRID: smulkus FPN lygis (256) + platesnis kontekstas (1/4 raiškos, 256)
+    → (512, GRID, GRID) float32. Tinklelis dengia visą nuotrauką (be kraštų išlaikymo)."""
+    import torch
+    import torch.nn.functional as F
+
+    fpn = ve.fpn_hidden_states
+    with torch.inference_mode():
+        f0 = fpn[0].float()
+        f2 = F.interpolate(fpn[2].float(), size=f0.shape[-2:], mode="bilinear", align_corners=False)
+        return torch.cat([f0, f2], 1)[0].cpu().numpy()
+
+
+def segment(img: np.ndarray, prompts: list, threshold: float = 0.3, vis=None) -> dict:
+    """RGB nuotrauka → {aprašymas: [(bool kaukė, balas) – po vieną kiekvienam rastam objektui]}.
+    vis – vision() rezultatas, jei jau apskaičiuotas."""
+    import torch
+
+    proc, model, dev, dtype = _state["model"]
+    ve, sizes = vis or vision(img)
+    out = {}
+    with torch.inference_mode():
         for p in prompts:
             ti = proc(text=p, return_tensors="pt")
             o = model(vision_embeds=ve, input_ids=ti["input_ids"].to(dev), attention_mask=ti["attention_mask"].to(dev))

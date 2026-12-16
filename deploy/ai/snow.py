@@ -62,14 +62,14 @@ def _beaten(m: np.ndarray, score: float, rivals: list, cover: float) -> bool:
     return any(s > score and float((m & r).sum()) / a >= cover for r, s in rivals)
 
 
-def surfaces(masks: dict, gsd: float):
+def surfaces(masks: dict, gsd: float, shape=None):
     """SAM 3 objektai {aprašymas: [(kaukė, balas)]} → kelio ir šaligatvio kaukės (uint8 0/1).
 
     Aprašymai konkuruoja: apsnigta veja, sniego pylimas ar automobilių aikštelė su didesniu balu tą pačią vietą
     atmeta (iš viršaus apsnigtas šaligatvis ir veja atrodo vienodai – sprendžia, kuris aprašymas tinka geriau);
     „kelio“ objektas, kurį geriau paaiškina „šaligatvis“, laikomas šaligatviu."""
     inst = {k: _instances(v) for k, v in masks.items()}
-    shape = next((i[0][0].shape for i in inst.values() if i), (1, 1))
+    shape = shape or next((i[0][0].shape for i in inst.values() if i), (1, 1))
     neg = [x for k in NEGATIVE for x in inst.get(k, [])]
     walk_in = [x for k in ("sidewalk", "snow-covered sidewalk") for x in inst.get(k, [])]
     road = np.zeros(shape, np.uint8)
@@ -117,6 +117,23 @@ def surfaces(masks: dict, gsd: float):
         x, y, w, h, a = st[i]
         keep[i] = a * gsd * gsd >= 3 and np.hypot(w, h) * gsd >= 4 and near[i] <= WALK_NEAR_M
     return road, keep[lab].astype(np.uint8)
+
+
+def _drop_small(m: np.ndarray, min_px: float) -> np.ndarray:
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m)
+    keep = np.zeros(n, bool)
+    keep[1:] = st[1:, cv2.CC_STAT_AREA] >= min_px
+    return keep[lab].astype(np.uint8)
+
+
+def surfaces_learned(probs: np.ndarray, gsd: float, shape) -> tuple:
+    """Išmoktos galvutės (snowlearn) tikimybės (3, G, G: kelias, šaligatvis, kita) → kelio ir šaligatvio kaukės."""
+    h, w = shape[:2]
+    up = np.stack([cv2.resize(c.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR) for c in probs])
+    cls = up.argmax(0)
+    road = cv2.morphologyEx((cls == 0).astype(np.uint8), cv2.MORPH_OPEN, _disk(0.3 / gsd))
+    walk = cv2.morphologyEx((cls == 1).astype(np.uint8), cv2.MORPH_OPEN, _disk(0.2 / gsd))
+    return _drop_small(road, 5 / gsd ** 2), _drop_small(walk, 2 / gsd ** 2)
 
 
 # ---------------------------------------------------------------------------- sniegas ir ženklinimas
@@ -205,10 +222,12 @@ def vehicle_size_ok(box, gsd: float) -> bool:
     return max(w, h) <= 20 and w * h <= 120 and min(w, h) >= 0.8
 
 
-def analyze(img: np.ndarray, gsd: float, masks: dict, vehicles: Optional[list] = None) -> dict:
-    """img – RGB; gsd – m/px šio vaizdo; masks – SAM 3 kaukės (PROMPTS); vehicles – automobilių dėžutės [x1, y1, x2, y2]."""
+def analyze(img: np.ndarray, gsd: float, masks: Optional[dict], vehicles: Optional[list] = None,
+            surf: Optional[tuple] = None, source: str = "sam3") -> dict:
+    """img – RGB; gsd – m/px šio vaizdo; masks – SAM 3 kaukės (PROMPTS); vehicles – automobilių dėžutės [x1, y1, x2, y2];
+    surf – jau nustatytos (kelio, šaligatvio) kaukės (išmokta galvutė) vietoj masks."""
     h, w = img.shape[:2]
-    road, walk = surfaces(masks, gsd)
+    road, walk = surf if surf is not None else surfaces(masks, gsd, (h, w))
     veh = np.zeros((h, w), np.uint8)
     pad = 0.3 / gsd
     vehicles = [b for b in vehicles or [] if vehicle_size_ok(b, gsd)]
@@ -237,7 +256,7 @@ def analyze(img: np.ndarray, gsd: float, masks: dict, vehicles: Optional[list] =
                       "snow": round(sf, 3), "markings": bool(mf >= 0.003), "state": tile_state(sf)})
     return {
         "width": w, "height": h, "gsd": gsd, "tiles": tiles, "summary": summarize(areas, tiles),
-        "source": "sam3", "vehicles": len(vehicles or []),
+        "source": source, "vehicles": len(vehicles or []),
         "road_mask": _png_b64(road), "walk_mask": _png_b64(walk),
         "snow_mask": _png_b64(snow), "marks_mask": _png_b64(marks),
     }

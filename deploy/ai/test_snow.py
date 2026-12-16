@@ -117,6 +117,12 @@ def test_summary_rules():
     assert snow.summarize({"road": (100, 100, m2)}, [])["verdict"] == "none"   # 1 m² – per mažai
 
 
+def test_nothing_found_by_sam():
+    img, _ = scene()
+    r = snow.analyze(img, GSD, {p: [] for p in snow.PROMPTS}, [])
+    assert r["summary"]["verdict"] == "none"
+
+
 def test_tile_grid_metric():
     g = snow.tile_grid(2000, 1500, 0.025)        # 5 m / 2,5 cm = 200 px
     assert len(g) == 10 * 8 and g[0][2] == 200
@@ -160,3 +166,50 @@ def test_streets_index(tmp_path):
     road = near["cls"] == 0
     assert road.any() and (~road).any() and len(near["polys"]) == 1
     assert np.allclose(near["width"][road], 13.0) and (near["sw"][road] == 3).all()   # 4 juostos × 3,25 m
+
+
+# ---------------------------------------------------------------- išmokstama galvutė (snowlearn)
+def _fake_feats(g=48):
+    """Sintetiniai „SAM 3“ požymiai: kelias (stulpeliai 16–31), šaligatvis (32–35), kita – skirtingi vektoriai + triukšmas."""
+    rng = np.random.default_rng(1)
+    proto = rng.normal(size=(3, 512)).astype(np.float32)
+    cls = np.full((g, g), 2)
+    cls[:, 16:32] = 0
+    cls[:, 32:36] = 1
+    f = proto[cls].transpose(2, 0, 1) + 0.3 * rng.normal(size=(512, g, g)).astype(np.float32)
+    return f, cls
+
+
+def test_learned_head_from_strokes(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    import snowlearn
+    monkeypatch.setattr(snowlearn, "DIR", str(tmp_path))
+    monkeypatch.setattr(snowlearn, "LABELS", str(tmp_path / "labels"))
+    monkeypatch.setattr(snowlearn, "HEAD", str(tmp_path / "head.pt"))
+    snowlearn._head.update(model=None, info=None, loaded=False)
+    assert snowlearn.info() is None and snowlearn.predict(_fake_feats()[0]) is None
+    f, cls = _fake_feats()
+    # štrichai tik viršutiniame ketvirtyje (nuotrauka 480 × 480 → tinklelis 48)
+    sc = np.zeros((480, 480), np.uint8)
+    sc[0:120, 200:300] = 1
+    sc[0:120, 330:350] = 2
+    sc[0:120, 20:120] = 3
+    sha = "b" * 64
+    r = snowlearn.save(sha, f, sc, {"name": "x"})
+    assert r["cells"] > 0 and r["by_class"]["sidewalk"] > 0
+    info = snowlearn.train(epochs=150)
+    assert info["trained"] and info["images"] == 1
+    assert snowlearn.scribble(sha)[:4] == b"\x89PNG" and snowlearn.scribble("../x") is None
+    p = snowlearn.predict(f)
+    acc = (p.argmax(0) == cls)[24:].mean()   # nepažymėta apatinė pusė
+    assert acc > 0.95
+    road, walk = snow.surfaces_learned(p, 0.05, (480, 480))
+    assert road[300:, 170:310].mean() > 0.9 and walk[300:, 325:355].mean() > 0.6 and not road[:, :120].any()
+    snowlearn._head.update(model=None, info=None, loaded=False)   # įkeliama iš disko
+    assert snowlearn.info()["images"] == 1
+    snowlearn.save(sha, f, np.zeros_like(sc), {})                  # viskas ištrinta → pažymėjimas pašalintas
+    assert not snowlearn.train()["trained"] and snowlearn.predict(f) is None
+    snowlearn.save(sha, f, sc, {})
+    snowlearn.train(epochs=20)
+    snowlearn.reset()
+    assert snowlearn.info() is None and snowlearn.scribble(sha) is None
