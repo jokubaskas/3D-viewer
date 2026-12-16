@@ -1,33 +1,29 @@
 """Kelių ir šaligatvių valymo patikra drono nuotraukose (statmenai žemyn).
 
-Kur kelias ir kur šaligatvis – ne spėjama iš vaizdo, o imama iš OpenStreetMap (streets.py, serveryje):
-  1. OSM keliai (plotis pagal width / lanes / tipą), šaligatviai ir takai (atskiros linijos, sidewalk=* žymos, plotai)
-     perkeliami į nuotrauką pagal jos GPS centrą, kryptį (kameros posūkį) ir GSD → kelio ir šaligatvio kaukės;
-  2. GPS / OSM paklaida (keli metrai) ištaisoma: kaukė paslenkama (±4 m) ir pasukama (±2°) taip, kad kelio kraštai
-     sutaptų su ryškiausiais nuotraukos kraštais (bordiūras, asfalto ir sniego riba);
-  3. automobiliai (RF-DETR) išimami – baltas automobilis nėra sniegas;
-  4. sniegas – šviesūs, mažai spalvoti plotai (ryškumas normalizuojamas pagal nuotrauką – rūke ir prieblandoje
+  1. Kur kelias ir kur šaligatvis – nustatoma iš pačios nuotraukos: SAM 3 (sam3seg.py) pagal tekstą „road“,
+     „snow-covered road“, „sidewalk“, „snow-covered sidewalk“. Apsnigto kelio dalys prijungiamos, kai liečia kelią;
+     šaligatviu laikomos tik siauros (≤ 5,5 m) juostos netoli kelio – plačios vejos ir aikštės atmetamos;
+  2. automobiliai (RF-DETR) išimami – baltas automobilis nėra sniegas;
+  3. sniegas – šviesūs, mažai spalvoti plotai (ryškumas normalizuojamas pagal nuotrauką – rūke ir prieblandoje
      taip pat), platesni nei 0,6 m; plonos šviesios linijos kelyje (perėjos, juostos) – ženklinimas, ne sniegas.
 Rezultatas – kelio ir šaligatvio nuvalytas plotas (%), ~5 m langeliai (kur nenuvalyta) ir nuotraukos išvada.
 """
 from __future__ import annotations
 
 import base64
-import math
 from typing import Optional
 
 import cv2
 import numpy as np
 
-M_PER_DEG = 111_320.0
 GROUPS = ("road", "sidewalk")
+PROMPTS = ["road", "snow-covered road", "sidewalk", "snow-covered sidewalk"]
 TILE_M = 5.0          # langelio kraštinė žemėje, m
 CLEAR_MAX = 0.15      # langelio sniego dalis: iki – nuvalyta
 SNOW_MIN = 0.40       # nuo – nenuvalyta
 LINE_W_M = 0.6        # ženklinimo linijos plotis (iki), m – perėjos juostos ~0,5 m
-SIDEWALK_W = 2.0      # sidewalk=* žyma be atskiros linijos – juosta už kelio krašto, m
-ALIGN_M = 4.0         # GPS / OSM poslinkio paieška, ± m
-ALIGN_DEG = 2         # krypties paieška, ± laipsniai
+WALK_MAX_W = 5.5      # šaligatvis – ne platesnis, m (platesnis – veja, aikštė)
+WALK_NEAR_M = 10.0    # šaligatvis – ne toliau nuo kelio, m
 MIN_AREA_M2 = 8.0     # mažesnis paviršiaus plotas nuotraukoje – nevertinamas
 # Išvada pagal sniego dalį plote (šaligatviams – šiek tiek laisviau: jų kraštuose dažnai sniego volai)
 LIMITS = {"road": (0.06, 0.20), "sidewalk": (0.10, 0.30)}
@@ -38,122 +34,61 @@ def _odd(n: float) -> int:
     return n if n % 2 else n + 1
 
 
-# ---------------------------------------------------------------------------- geometrija
-def to_local(lat, lon, lat0: float, lon0: float):
-    """WGS84 → metrai (rytai, šiaurė) nuo nuotraukos centro (kaip naršyklėje, src/snow/geo.js)."""
-    lat = np.asarray(lat, np.float64)
-    lon = np.asarray(lon, np.float64)
-    return np.stack([(lon - lon0) * M_PER_DEG * math.cos(math.radians(lat0)), (lat - lat0) * M_PER_DEG], -1)
+def _disk(r: float):
+    r = max(1, int(round(r)))
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 
 
-def en_to_px(en: np.ndarray, heading: float, gsd: float, w: int, h: int) -> np.ndarray:
-    """Metrai (rytai, šiaurė) → nuotraukos pikseliai. heading – nuotraukos viršaus kryptis nuo šiaurės (°)."""
-    a = math.radians(heading)
-    e, n = en[..., 0], en[..., 1]
-    dx = e * math.cos(a) - n * math.sin(a)
-    dy = e * math.sin(a) + n * math.cos(a)
-    return np.stack([w / 2 + dx / gsd, h / 2 - dy / gsd], -1)
+# ---------------------------------------------------------------------------- kelias ir šaligatvis
+def _instances(v) -> list:
+    """Aprašymo rezultatas: objektų kaukių sąrašas (SAM 3) arba viena bendra kaukė."""
+    return [np.asarray(x, bool) for x in v] if isinstance(v, (list, tuple)) else [np.asarray(v, bool)]
 
 
-def _xform(px: np.ndarray, w: int, h: int, shift=(0.0, 0.0), rot: float = 0.0) -> np.ndarray:
-    """Pataisa: pasukimas apie centrą (°) ir poslinkis (px)."""
-    if not rot and not shift[0] and not shift[1]:
-        return px
-    c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
-    x, y = px[..., 0] - w / 2, px[..., 1] - h / 2
-    return np.stack([x * c - y * s + w / 2 + shift[0], x * s + y * c + h / 2 + shift[1]], -1)
+def _wide_frac(m: np.ndarray, r: float):
+    """Kiek objekto užima vietos, į kurias telpa r spindulio skritulys (plačios dalys), ir tos dalys."""
+    wide = cv2.morphologyEx(m, cv2.MORPH_OPEN, _disk(r))
+    return float(wide.sum()) / max(1, int(m.sum())), wide
 
 
-def surface_masks(w: int, h: int, gsd: float, lat0: float, lon0: float, heading: float, ways: dict,
-                  shift=(0.0, 0.0), rot: float = 0.0):
-    """OSM keliai / šaligatviai → kaukės (uint8 0/1) nuotraukai w × h."""
-    road = np.zeros((h, w), np.uint8)
-    walk = np.zeros((h, w), np.uint8)
-    seg = np.asarray(ways.get("seg", np.zeros((0, 4))), np.float64).reshape(-1, 4)
-    if len(seg):
-        a = to_local(seg[:, 0], seg[:, 1], lat0, lon0)
-        b = to_local(seg[:, 2], seg[:, 3], lat0, lon0)
-
-        def px(en):
-            return np.round(_xform(en_to_px(en, heading, gsd, w, h), w, h, shift, rot)).astype(np.int32)
-
-        pa, pb = px(a), px(b)
-        cls, width, sw = ways["cls"], ways["width"], ways["sw"]
-        # Šaligatviai prie kelio (žyma) – lygiagreti juosta už važiuojamosios dalies krašto
-        d = b - a
-        ln = np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-6)
-        left = np.stack([-d[:, 1], d[:, 0]], -1) / ln  # kairė pagal kelio kryptį (rytai, šiaurė)
-        for i in range(len(seg)):
-            if cls[i] != 0 or not sw[i]:
-                continue
-            off = float(width[i]) / 2 + SIDEWALK_W / 2
-            for bit, sgn in ((1, 1.0), (2, -1.0)):
-                if sw[i] & bit:
-                    o = left[i] * off * sgn
-                    q1, q2 = px(a[i] + o), px(b[i] + o)
-                    cv2.line(walk, tuple(map(int, q1)), tuple(map(int, q2)), 1, max(1, int(round(SIDEWALK_W / gsd))))
-        for i in range(len(seg)):
-            t = max(1, int(round(float(width[i]) / gsd)))
-            cv2.line(road if cls[i] == 0 else walk, tuple(map(int, pa[i])), tuple(map(int, pb[i])), 1, t)
-    for c, ll in ways.get("polys", []):
-        p = np.round(_xform(en_to_px(to_local(ll[:, 0], ll[:, 1], lat0, lon0), heading, gsd, w, h), w, h, shift, rot))
-        cv2.fillPoly(road if c == 0 else walk, [p.astype(np.int32)], 1)
-    walk &= 1 - road  # važiuojamoji dalis – pirmenybė (šaligatvio juostos ribos apytikslės)
-    return road, walk
-
-
-def _edge_strength(img: np.ndarray) -> np.ndarray:
-    g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 1.2)
-    m = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
-    return m / (float(np.percentile(m, 99)) + 1e-6)
-
-
-def align(img: np.ndarray, gsd: float, lat0: float, lon0: float, heading: float, ways: dict):
-    """GPS / OSM paklaidos taisymas: poslinkis (px, pilna raiška) ir pasukimas (°), kuriems kelio kraštai
-    labiausiai sutampa su nuotraukos kraštais. Grąžina (shift, rot, pagerėjimas)."""
-    h, w = img.shape[:2]
-    f = max(1.0, 0.2 / gsd)  # darbas ~20 cm/px – greita ir atspari smulkmenoms
-    ws, hs = max(16, int(w / f)), max(16, int(h / f))
-    small = cv2.resize(img, (ws, hs), interpolation=cv2.INTER_AREA)
-    sg = gsd * w / ws
-    edge = _edge_strength(small)
-    road, walk = surface_masks(ws, hs, sg, lat0, lon0, heading, ways)
-    surf = road | walk
-    k = np.ones((3, 3), np.uint8)
-    border = (cv2.dilate(road, k) - cv2.erode(road, k)) | (cv2.dilate(surf, k) - cv2.erode(surf, k))
-    ys, xs = np.nonzero(border)
-    if len(xs) < 80:
-        return (0.0, 0.0), 0.0, 1.0
-    R = max(1, int(round(ALIGN_M / sg)))
-    scores = []
-    base = None
-    cx, cy = ws / 2, hs / 2
-    for rot in range(-ALIGN_DEG, ALIGN_DEG + 1):
-        c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
-        rx = (xs - cx) * c - (ys - cy) * s + cx
-        ry = (xs - cx) * s + (ys - cy) * c + cy
-        for dy in range(-R, R + 1):
-            for dx in range(-R, R + 1):
-                x = np.round(rx + dx).astype(np.int32)
-                y = np.round(ry + dy).astype(np.int32)
-                ok = (x >= 0) & (x < ws) & (y >= 0) & (y < hs)
-                if ok.sum() < 0.5 * len(xs):
-                    continue
-                sc = float(edge[y[ok], x[ok]].mean())
-                if rot == 0 and dx == 0 and dy == 0:
-                    base = sc
-                scores.append((sc, dx, dy, rot))
-    if not scores:
-        return (0.0, 0.0), 0.0, 1.0
-    top = max(x[0] for x in scores)
-    # Išilgai tiesaus kelio padėtis vaizdu nenusakoma – iš beveik vienodai gerų renkamės artimiausią GPS
-    best = min((x for x in scores if x[0] >= 0.97 * top), key=lambda x: (x[1] ** 2 + x[2] ** 2) * sg * sg + (2.0 * x[3]) ** 2)
-    if base is None or best[0] <= 0:
-        return (0.0, 0.0), 0.0, 1.0
-    gain = best[0] / max(base, 1e-6)
-    if gain < 1.1:  # nėra aiškiai geresnės padėties – paliekame GPS
-        return (0.0, 0.0), 0.0, gain
-    return (best[1] * w / ws, best[2] * h / hs), float(best[3]), gain
+def surfaces(masks: dict, gsd: float):
+    """SAM 3 objektai {aprašymas: [bool kaukės]} → kelio ir šaligatvio kaukės (uint8 0/1)."""
+    shape = next((i[0].shape for i in map(_instances, masks.values()) if i), (1, 1))
+    road = np.zeros(shape, np.uint8)
+    for m in _instances(masks.get("road", [])):
+        road |= m.astype(np.uint8)
+    r_wide = WALK_MAX_W / 2 / gsd
+    if road.any():
+        near_road = cv2.dilate(road, _disk(1.0 / gsd)) > 0
+        # apsnigtas kelias – tik platus objektas (siauras – greičiau šaligatvis), liečiantis kelią (ne veja toliau)
+        for m in _instances(masks.get("snow-covered road", [])):
+            m = m.astype(np.uint8) & (1 - road)
+            if m.sum() and (near_road & (m > 0)).any() and _wide_frac(m, r_wide)[0] >= 0.5:
+                road |= m
+    road = cv2.morphologyEx(road, cv2.MORPH_CLOSE, _disk(0.5 / gsd))
+    walk = np.zeros(shape, np.uint8)
+    for m in _instances(masks.get("sidewalk", [])) + _instances(masks.get("snow-covered sidewalk", [])):
+        m = m.astype(np.uint8) & (1 - road)
+        if not m.sum():
+            continue
+        frac, wide = _wide_frac(m, r_wide)
+        if frac > 0.5:
+            continue  # daugiausia platus – veja, aikštė, aikštelė
+        walk |= m & (1 - cv2.dilate(wide, _disk(0.5 / gsd)))
+    walk = cv2.morphologyEx(walk, cv2.MORPH_OPEN, _disk(0.4 / gsd))
+    if not road.any():
+        return road, np.zeros_like(walk)
+    dist = cv2.distanceTransform(1 - road, cv2.DIST_L2, 5) * gsd
+    n, lab, st, _ = cv2.connectedComponentsWithStats(walk)
+    if n <= 1:
+        return road, walk
+    near = np.full(n, np.inf)
+    np.minimum.at(near, lab.ravel(), dist.ravel())
+    keep = np.zeros(n, bool)
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        keep[i] = a * gsd * gsd >= 3 and np.hypot(w, h) * gsd >= 4 and near[i] <= WALK_NEAR_M
+    return road, keep[lab].astype(np.uint8)
 
 
 # ---------------------------------------------------------------------------- sniegas ir ženklinimas
@@ -235,13 +170,10 @@ def _png_b64(mask: np.ndarray, max_side: int = 800) -> str:
     return base64.b64encode(buf.tobytes()).decode()
 
 
-def analyze(img: np.ndarray, gsd: float, lat: float, lon: float, heading: float, ways: dict,
-            vehicles: Optional[list] = None, do_align: bool = True) -> dict:
-    """img – RGB; gsd – m/px šio vaizdo; lat, lon – nuotraukos centras; heading – viršaus kryptis (°);
-    ways – streets.Index.near(); vehicles – automobilių dėžutės [x1, y1, x2, y2] (px)."""
+def analyze(img: np.ndarray, gsd: float, masks: dict, vehicles: Optional[list] = None) -> dict:
+    """img – RGB; gsd – m/px šio vaizdo; masks – SAM 3 kaukės (PROMPTS); vehicles – automobilių dėžutės [x1, y1, x2, y2]."""
     h, w = img.shape[:2]
-    shift, rot, gain = align(img, gsd, lat, lon, heading, ways) if do_align else ((0.0, 0.0), 0.0, 1.0)
-    road, walk = surface_masks(w, h, gsd, lat, lon, heading, ways, shift, rot)
+    road, walk = surfaces(masks, gsd)
     veh = np.zeros((h, w), np.uint8)
     pad = 0.3 / gsd
     for x1, y1, x2, y2 in vehicles or []:
@@ -269,9 +201,7 @@ def analyze(img: np.ndarray, gsd: float, lat: float, lon: float, heading: float,
                       "snow": round(sf, 3), "markings": bool(mf >= 0.003), "state": tile_state(sf)})
     return {
         "width": w, "height": h, "gsd": gsd, "tiles": tiles, "summary": summarize(areas, tiles),
-        "osm": {"segments": int(len(ways.get("seg", []))), "areas": len(ways.get("polys", [])),
-                "shift_m": round(math.hypot(*shift) * gsd, 2), "rot_deg": rot, "align_gain": round(gain, 2),
-                "vehicles": len(vehicles or [])},
+        "source": "sam3", "vehicles": len(vehicles or []),
         "road_mask": _png_b64(road), "walk_mask": _png_b64(walk),
         "snow_mask": _png_b64(snow), "marks_mask": _png_b64(marks),
     }
