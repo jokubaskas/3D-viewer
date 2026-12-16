@@ -534,3 +534,23 @@ def test_audit_admin_downloads_and_access(env):
     assert any(x["action"] == "file_get" and x["email"] == "admin@a.lt" for x in log)
     # Klientas žurnalo nemato
     assert ca.get("/api/audit").status_code == 403
+
+
+def test_inspection_items_isolation(env):
+    """Kelių valymo patikra: matoma tik administratoriui ir priskirtam klientui; AI analizė – tik administratoriui."""
+    app, client, adm = env
+    a_id, ca = make_client(adm, client, "a@klientas.lt")
+    b_id, cb = make_client(adm, client, "b@klientas.lt")
+    it = adm.post("/api/items", json={"kind": "inspection", "title": "Patikra", "clients": [a_id]}, headers=H).json()
+    j = adm.put(f"/api/items/{it['id']}/files", params={"name": "inspection.json"}, content=b'{"version":1,"photos":[]}', headers=H).json()
+    assert [x["kind"] for x in ca.get("/api/items").json()] == ["inspection"]
+    assert cb.get("/api/items").json() == []
+    url = f"/api/items/{it['id']}/files/{j['id']}/inspection.json"
+    assert ca.get(url).status_code == 200 and cb.get(url).status_code == 404 and client().get(url).status_code == 401
+
+    def chk(c, uri):
+        return c.get("/api/auth/check", headers={"X-Original-URI": uri}).status_code
+
+    for uri in ["/ai/snow", "/ai/streets"]:
+        assert chk(ca, uri) == 403, uri
+        assert chk(adm, uri) == 204, uri

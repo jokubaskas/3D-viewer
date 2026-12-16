@@ -18,6 +18,7 @@ const TABS = [
   { id: 'model', label: 'Mano 3D modeliai', icon: 'cube', empty: 'Dar nėra priskirtų 3D modelių.', desc: 'Atidarykite modelį peržiūrai ir matavimams.', adminDesc: 'Įkelkite 3D modelius ir pažymėkite, kuriems klientams jie matomi.' },
   { id: 'stream', label: 'Mano gyvos transliacijos', icon: 'live', empty: 'Dar nėra priskirtų transliacijų.', desc: 'Pasirinkite transliaciją.', adminDesc: 'Klientams priskirtos transliacijos.' },
   { id: 'ortho', label: 'Mano ortofoto žemėlapiai', icon: 'layers', empty: 'Dar nėra ortofoto žemėlapių.', desc: 'Atidarykite žemėlapį peržiūrai ir matavimams.', adminDesc: 'Ortofoto (GeoTIFF) klientams: peržiūra ir matavimai naršyklėje.' },
+  { id: 'inspection', label: 'Mano kelių patikros', icon: 'map', empty: 'Dar nėra kelių valymo patikrų.', desc: 'Nuotraukos žemėlapyje: žalia – nuvalyta, raudona – nenuvalyta.', adminDesc: 'Kelių valymo patikros klientams (sukuriamos puslapyje „Kelių valymo patikra“).' },
   { id: 'report', label: 'Mano ataskaitos', icon: 'report', empty: 'Dar nėra ataskaitų.', desc: 'Peržiūrėkite ir atsisiųskite ataskaitas.', adminDesc: 'Ataskaitos klientams.' },
   { id: 'recording', label: 'Mano įrašai', icon: 'record', empty: 'Dar nėra įrašų.', desc: 'Vaizdo įrašai ir duomenys.', adminDesc: 'AI įrašai ir vaizdo medžiaga klientams.' },
 ];
@@ -25,7 +26,7 @@ const TABS = [
 /**
  * @param {{user:{id:number,email:string,name:string,role:string}, toast:Function, loading:(on:boolean,text?:string,p?:number|null)=>void,
  *   openModel:(files:File[], name:string)=>Promise<void>, openStream:(item:object)=>Promise<void>, lastModelFiles:()=>File[]|null,
- *   openOrtho:(o:{src:string,name:string,downloadUrl:string,item:object})=>void, toLks94?:(blob:Blob,name:string)=>Promise<Blob>}} app
+ *   openOrtho:(o:{src:string,name:string,downloadUrl:string,item:object})=>void, openInspection:(item:object)=>Promise<void>, toLks94?:(blob:Blob,name:string)=>Promise<Blob>}} app
  */
 export function createPortalUI(app) {
   const admin = app.user.role === 'admin';
@@ -84,7 +85,9 @@ export function createPortalUI(app) {
     let head = '';
     if (admin) {
       head =
-        kind === 'stream'
+        kind === 'inspection'
+          ? `<div class="pane-actions"><button class="btn btn-primary" data-pa="new-insp">${icon('camera')}${esc(t('Nauja patikra iš nuotraukų'))}</button></div>`
+          : kind === 'stream'
           ? `<div class="pt-hint small muted">${icon('live')}${esc(t('Transliaciją klientui priskirsite transliacijos puslapyje: prie rodomos transliacijos spauskite „Priskirti klientams“. Šaltinio adresas ir raktai lieka serveryje – klientas jų nemato.'))}</div>`
           : `<div class="pane-actions"><button class="btn btn-primary" data-pa="new">${icon('upload')}${esc(t('Įkelti naują'))}</button>${kind === 'model' && app.lastModelFiles() ? `<button class="btn btn-outline" data-pa="new-open">${icon('upload')}${esc(t('Įkelti dabar atidarytą modelį'))}</button>` : ''}</div>`;
     }
@@ -105,6 +108,9 @@ export function createPortalUI(app) {
     let filesHtml = '';
     if (i.kind === 'model') {
       if (files.length) main = `<button class="btn btn-primary" data-pa="open">${icon('cube')}${esc(t('Atidaryti 3D'))}</button>`;
+      if (files.length) filesHtml = `<details class="pt-files-box"><summary>${esc(t('Failai ({n})', { n: files.length }))}</summary><ul class="pt-files">${files.map(fileRow).join('')}</ul></details>`;
+    } else if (i.kind === 'inspection') {
+      if (files.some((f) => f.name.split('/').pop() === 'inspection.json')) main = `<button class="btn btn-primary" data-pa="inspection">${icon('map')}${esc(t('Atidaryti patikrą'))}</button>`;
       if (files.length) filesHtml = `<details class="pt-files-box"><summary>${esc(t('Failai ({n})', { n: files.length }))}</summary><ul class="pt-files">${files.map(fileRow).join('')}</ul></details>`;
     } else if (i.kind === 'stream') main = `<button class="btn btn-primary" data-pa="watch">${icon('play')}${esc(t('Žiūrėti'))}</button>`;
     else if (i.kind === 'ortho') {
@@ -271,6 +277,7 @@ export function createPortalUI(app) {
     if (act === 'close') return close();
     if (act === 'new') return newItemDialog(tab);
     if (act === 'new-open') return newItemDialog('model', app.lastModelFiles());
+    if (act === 'new-insp') return close(), app.newInspection?.();
     const it = items.find((x) => x.id === +b.closest('[data-item]')?.dataset.item);
     if (!it) return;
     try {
@@ -286,7 +293,10 @@ export function createPortalUI(app) {
           app.openOrtho({ src: new URL(fileUrl(it, f), location.href).href, name: it.title, downloadUrl: fileUrl(it, f, true), downloadName: f.name.split('/').pop(), item: it });
         }
       }
-      else if (act === 'watch') {
+      else if (act === 'inspection') {
+        close();
+        await app.openInspection(it);
+      } else if (act === 'watch') {
         close();
         await app.openStream(it);
       } else if (act === 'assign')
@@ -505,6 +515,36 @@ export function createPortalUI(app) {
               const it = await api('items', { method: 'POST', body: { kind: 'ortho', title: want.title, clients: want.clients } });
               await uploadFile(it.id, blob, want.lks ? name.replace(/(\.tiff?)?$/i, '_LKS94.tif') : name, (p) => app.loading(true, t('Įkeliama į portalą… {p} %', { p: Math.round(p * 100) }), p));
               app.toast(t('Ortofoto įkeltas į portalą: {n}', { n: want.title }), 'success', 6000);
+            } catch (e) {
+              app.toast(t('Įkelti nepavyko: {e}', { e: e.message }), 'error', 9000);
+            } finally {
+              app.loading(false);
+            }
+          })();
+        },
+      );
+    },
+    /** Admin: kelių valymo patikra (inspection.json + nuotraukos) → naujas įrašas klientams. */
+    async publishInspection({ title, files }) {
+      if (!users.length) users = await api('users').catch(() => []);
+      dialog(
+        `<h2>${esc(t('Įkelti patikrą klientui'))}</h2>
+         <label class="row">${esc(t('Pavadinimas'))} <input name="title" class="num wide" style="text-align:left;width:260px" value="${esc(title)}" required /></label>
+         ${clientChecks([])}
+         <p class="small muted">${esc(t('Bus įkelta {n} failų: patikros duomenys ir sumažintos nuotraukos.', { n: files.length }))}</p>`,
+        async (f) => {
+          const want = { title: f.title.value, clients: checked(f) };
+          (async () => {
+            try {
+              const it = await api('items', { method: 'POST', body: { kind: 'inspection', title: want.title, clients: want.clients } });
+              const total = files.reduce((s, x) => s + x.blob.size, 0) || 1;
+              let sent = 0;
+              for (const x of files) {
+                await uploadFile(it.id, x.blob, x.name, (p) => app.loading(true, t('Įkeliama į portalą… {p} %', { p: Math.round(((sent + p * x.blob.size) / total) * 100) }), (sent + p * x.blob.size) / total));
+                sent += x.blob.size;
+              }
+              items = await api('items').catch(() => items);
+              app.toast(t('Patikra įkelta į portalą: {n}', { n: want.title }), 'success', 6000);
             } catch (e) {
               app.toast(t('Įkelti nepavyko: {e}', { e: e.message }), 'error', 9000);
             } finally {

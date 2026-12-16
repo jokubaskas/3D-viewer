@@ -7,6 +7,8 @@ Veikia jūsų serveryje / kompiuteryje, be interneto ir be mokamų paslaugų:
                /plates/fuse – kelių kadrų sujungimas į ryškesnį numerio vaizdą.
   * /vehicle – automobilio spalva, kėbulas, markė, modelis (SigLIP 2, Apache 2.0).
   * /segment – objekto kontūras vienu spustelėjimu (pvz. krūvos kraštas).
+  * /snow    – kelių ir šaligatvių valymo patikra drono nuotraukoje (sniegas, ženklinimas; snow.py).
+  * /streets – gatvių pavadinimai pagal koordinates iš serveryje laikomų OSM duomenų (streets.py).
                Modelis: MobileSAM (Apache 2.0) – lengva Segment Anything versija.
 
 Naršyklė atsiunčia ortografinį vaizdą (PNG) – grąžinamos pikselių koordinatės,
@@ -730,6 +732,46 @@ async def vehicle(images: list[UploadFile] = File(...), kind: str = Form("car"))
     if not imgs:
         raise HTTPException(400, "Nėra vaizdų")
     return await run_in_threadpool(vh.describe, imgs, kind)
+
+
+# ---------------------------------------------------------------------------
+# Kelių ir šaligatvių valymo patikra (tik administratoriui – /ai/snow, /ai/streets – ADMIN_ONLY portale)
+# ---------------------------------------------------------------------------
+_snow_classifier = None
+
+
+@app.post("/snow")
+async def snow(image: UploadFile = File(...), gsd: Optional[float] = Form(None)):
+    """Drono nuotrauka (statmenai žemyn) → langeliai: paviršius (kelias / šaligatvis / kita), sniego dalis,
+    ženklinimas, būsena; nuotraukos išvada ir sniego / ženklinimo kaukės (PNG). gsd – m/px šio vaizdo."""
+    global _snow_classifier
+    import snow as sn
+
+    img = read_image(await image.read())
+    if gsd is not None and not (0.001 <= gsd <= 1.0):
+        gsd = None
+    if _snow_classifier is None:
+        _snow_classifier = sn.siglip_classifier()
+
+    def run():
+        with _lock:
+            return sn.analyze(img, gsd, _snow_classifier)
+
+    return await run_in_threadpool(run)
+
+
+@app.post("/streets")
+async def streets(req: Request):
+    """Gatvių pavadinimai taškams [[lat, lon], …] – iš serveryje laikomų OSM duomenų. Kol duomenys ruošiami
+    (pirmą kartą ~5–15 min.) – ready=false ir būsena."""
+    import streets as st
+
+    body = await req.json()
+    pts = [p for p in (body.get("points") or [])[:2000] if isinstance(p, (list, tuple)) and len(p) == 2]
+    state = st.ensure()
+    if state["status"] != "ready":
+        return {"ready": False, **state, "results": []}
+    return {"ready": True, "results": await run_in_threadpool(st.lookup, pts)}
 
 
 # ---------------------------------------------------------------------------

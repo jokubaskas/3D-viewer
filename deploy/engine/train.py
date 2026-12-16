@@ -83,17 +83,8 @@ def export_keep(opacities, log_scales, flat=False, max_ratio=50.0):
     return (torch.sigmoid(opacities) > 0.005) & (sc[:, 2] / small.clamp_min(1e-8) < max_ratio)
 
 
-RES_LEVELS = (0.25, 1 / 3, 0.5, 2 / 3, 0.8, 1.0)  # raiškos lygiai (nuotraukų mastelis), kad gylio talpykla būtų nedidelė
-
-
-def res_scale(step, steps, r0=0.25, full=0.5):
-    """Nuotraukų mastelis žingsniui: auga eksponentiškai nuo r0 iki 1 per pirmą full žingsnių dalį, suapvalinamas žemyn
-    iki RES_LEVELS lygio (ne mažiau kaip r0)."""
-    end = full * steps
-    if r0 >= 1 or step >= end:
-        return 1.0
-    s = r0 * (1.0 / r0) ** (step / end)
-    return max([l for l in RES_LEVELS if l <= s + 1e-9] or [r0])
+# Raiškos tvarkaraštis – splat_io.py (be torch, kad būtų testuojamas be GPU)
+RES_LEVELS, res_scale = splat_io.RES_LEVELS, splat_io.res_scale
 
 
 def step_cost(s):

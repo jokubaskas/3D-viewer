@@ -79,7 +79,7 @@ SMTP_FROM_NAME = os.environ.get("SMTP_FROM_NAME", "Atea 3D Matuoklis").strip()
 SMTP_SECURITY = (os.environ.get("SMTP_SECURITY", "").strip().lower() or ("ssl" if SMTP_PORT == 465 else "starttls"))
 MAIL_ON = bool(SMTP_HOST and SMTP_FROM)
 COOKIE = "atea_sess"
-KINDS = {"model", "stream", "report", "recording", "ortho"}
+KINDS = {"model", "stream", "report", "recording", "ortho", "inspection"}
 MIN_PW = 10
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -584,7 +584,7 @@ async def forgot(req: Request):
 
 
 # --------------------------------------------------------------------------- nginx auth_request
-ADMIN_ONLY = re.compile(r"^/(odm/|engine/|splat/|live/api/|ext/|ai/train|ai/models/(active|delete)|ai/gallery)")
+ADMIN_ONLY = re.compile(r"^/(odm/|engine/|splat/|live/api/|ext/|ai/train|ai/models/(active|delete)|ai/gallery|ai/snow|ai/streets)")
 STREAM_PATH = re.compile(r"^/live/(?:webrtc|hls|relay)/([A-Za-z0-9_-]+)(?:/|$)")
 SAFE_PATH = re.compile(r"^/[A-Za-z0-9._~/-]*$")
 

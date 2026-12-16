@@ -1077,3 +1077,45 @@ body.portal .portal-card { display: block; }
 .gal-grid [data-gdel] { position: absolute; top: 4px; right: 4px; background: rgba(0, 0, 0, 0.55); }
 .gal-strip { display: flex; gap: 3px; margin-top: 3px; }
 .gal-strip img { width: calc(25% - 3px); border-radius: 3px; }
+
+/* ---------------------------------------------------------------- Kelių valymo patikra */
+.snow-page { overflow: hidden; }
+.sn-legend { position: absolute; left: 12px; top: 12px; display: flex; gap: 10px; padding: 6px 12px; border-radius: 14px; background: rgba(16,19,21,.8); color: #e6ebe8; }
+.sn-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sn-legend i, .sn-layers i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.sn-run { display: flex; flex-direction: column; gap: 6px; }
+.sn-run progress { width: 100%; }
+.sn-run .btn { align-self: flex-start; }
+.sn-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 6px; }
+.sn-sum span { display: flex; flex-direction: column; align-items: center; padding: 8px 4px; border-radius: 12px; border: 1px solid var(--line); border-top: 4px solid var(--c); background: var(--tile-bg); font-size: 12px; color: var(--ink-2); text-align: center; }
+.sn-sum b { font-size: 20px; color: var(--strong); }
+.sn-help p { margin: 0 0 8px; }
+.sn-card { flex-direction: row; align-items: stretch; gap: 12px; padding: 10px 12px; border-left: 6px solid var(--c); }
+.sn-card:hover { border-left-color: var(--c); }
+.sn-card.sel { box-shadow: 0 0 0 2px var(--c); }
+.sn-card img, .sn-noimg { width: 92px; height: 70px; object-fit: cover; border-radius: 10px; flex: none; background: var(--surface-3); }
+.sn-card-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.sn-card .or-card-top .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sn-badge { display: inline-block; padding: 1px 9px; border-radius: 10px; background: var(--c); color: #fff; font-size: 12px; white-space: nowrap; }
+.sn-err { color: #e74c3c; }
+.dialog.sn-dialog { width: min(1280px, calc(100vw - 24px)); max-height: calc(100vh - 24px); display: flex; flex-direction: column; padding: 0; }
+.sn-dialog[open] { display: flex; }
+.sn-dlg-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); border-top: 5px solid var(--c); }
+.sn-dlg-head > div { flex: 1; min-width: 0; }
+.sn-dlg-head h2 { margin: 0; font-size: 18px; }
+.sn-dlg-head p { margin: 2px 0 0; }
+.sn-dlg-head .sn-badge { background: var(--c); font-size: 14px; padding: 3px 12px; }
+.sn-dlg-body { display: grid; grid-template-columns: 1fr 280px; gap: 14px; padding: 14px 16px; min-height: 0; overflow: auto; }
+.sn-canvas-wrap { min-width: 0; display: flex; align-items: center; justify-content: center; background: #111; border-radius: 10px; overflow: hidden; }
+.sn-canvas-wrap canvas { max-width: 100%; max-height: calc(100vh - 140px); display: block; }
+.sn-dlg-side { display: flex; flex-direction: column; gap: 10px; }
+.sn-dlg-side p { margin: 0; line-height: 1.6; }
+.sn-table { border-collapse: collapse; width: 100%; }
+.sn-table th, .sn-table td { padding: 4px 6px; border-bottom: 1px solid var(--line-2); text-align: center; }
+.sn-table td:first-child { text-align: left; }
+.sn-layers { display: flex; flex-direction: column; gap: 6px; }
+.sn-layers label { display: flex; align-items: center; gap: 6px; }
+@media (max-width: 820px) {
+  .sn-dlg-body { grid-template-columns: 1fr; }
+  .sn-legend { top: auto; bottom: 44px; }
+}
