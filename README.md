@@ -193,13 +193,13 @@ Vieno failo versijai (`release/…html`) nurodykite pilną adresą, pvz. `http:/
 
 Pradžios ekranas → **Kelių valymo patikra** (tik administratoriui). Pasirinkite drono nuotraukas (JPG su GPS, kamera statmenai žemyn, rekomenduojama 30–60 m):
 
-* AI kiekvieną nuotrauką suskirsto į ~5 m langelius ir nustato paviršių – **kelias**, **šaligatvis** ar kita (SigLIP 2, tas pats modelis kaip automobilio požymiams).
-* Kelio ir šaligatvio langeliuose skaičiuojamas sniego plotas (šviesūs, mažai spalvoti plotai, platesni nei 0,6 m) ir ar matomas **ženklinimas** (siauros pailgos baltos linijos – perėjos, juostos).
+* **Kur kelias ir šaligatviai** – iš OpenStreetMap duomenų šiame serveryje (važiuojamosios dalies plotis pagal `width` / `lanes` / kelio tipą, šaligatviai – atskiros linijos, `sidewalk=*` žymos, `area:highway` plotai). Jie perkeliami į nuotrauką pagal jos GPS, kryptį ir aukštį, o GPS / OSM paklaida (iki ±4 m, ±2°) ištaisoma pagal kelio kraštus nuotraukoje.
+* **Sniegas** – šviesūs, mažai spalvoti plotai, platesni nei 0,6 m (ryškumas normalizuojamas – tinka ir rūke); automobiliai (RF-DETR) neįskaičiuojami. **Ženklinimas** – siauros pailgos baltos linijos važiuojamojoje dalyje.
 * Nuotrauka pažymima **žaliai** (nuvalyta), **oranžiškai** (iš dalies) arba **raudonai** (nenuvalyta); sąraše – koordinatės (WGS84 ir LKS-94), gatvės pavadinimas, nuvalymo procentai; žemėlapyje – nuotraukų kontūrai tomis spalvomis. Paspaudus nuotrauką – langeliai, sniegas (raudona) ir ženklinimas (mėlyna) ant vaizdo.
 * Gatvių pavadinimai – iš OpenStreetMap duomenų **šiame serveryje** (pirmą kartą automatiškai atsisiunčiama Lietuvos OSM byla ~250 MB iš Geofabrik ir sukuriamas indeksas, 5–15 min.); koordinatės niekur nesiunčiamos.
 * Eksportas – CSV ir GeoJSON. **Įkelti klientui** – patikra (duomenys ir sumažintos nuotraukos) įkeliama į portalą; klientas ją mato skiltyje **Mano kelių patikros** (tik jam priskirtas).
 
-AI vertinimas be apmokymo (zero-shot), todėl pirmas patikras peržiūrėkite: jei sniegas ar paviršius atpažįstamas netiksliai, pateikite pavyzdžių – ribos (`deploy/ai/snow.py`) pritaikomos pagal jūsų nuotraukas.
+Kelių ir šaligatvių vieta tiek tiksli, kiek tikslūs OSM duomenys: jei šaligatvis OSM nenubraižytas, jis nevertinamas (galima papildyti openstreetmap.org). Sniego ribos (`deploy/ai/snow.py`) pritaikomos pagal jūsų nuotraukas.
 
 ## Skrydžio planas
 
