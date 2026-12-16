@@ -7,8 +7,8 @@ Veikia jūsų serveryje / kompiuteryje, be interneto ir be mokamų paslaugų:
                /plates/fuse – kelių kadrų sujungimas į ryškesnį numerio vaizdą.
   * /vehicle – automobilio spalva, kėbulas, markė, modelis (SigLIP 2, Apache 2.0).
   * /segment – objekto kontūras vienu spustelėjimu (pvz. krūvos kraštas).
-  * /snow    – kelių ir šaligatvių valymo patikra drono nuotraukoje (kelias / šaligatvis – OSM, sniegas, ženklinimas; snow.py).
-  * /streets – gatvių pavadinimai ir OSM duomenų būsena (serveryje laikomi OSM duomenys; streets.py).
+  * /snow    – kelių ir šaligatvių valymo patikra drono nuotraukoje (kelias / šaligatvis – SAM 3, sniegas, ženklinimas; snow.py).
+  * /streets – gatvių pavadinimai pagal koordinates (serveryje laikomi OSM duomenys; streets.py).
                Modelis: MobileSAM (Apache 2.0) – lengva Segment Anything versija.
 
 Naršyklė atsiunčia ortografinį vaizdą (PNG) – grąžinamos pikselių koordinatės,
@@ -19,7 +19,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import math
 import os
 import shutil
 import signal
@@ -762,34 +761,44 @@ def _vehicle_boxes(img: np.ndarray) -> list:
     return [[float(v) for v in b[i]] for i in _nms(b, np.array(scores), 0.5)]
 
 
+@app.get("/snow/status")
+def snow_status():
+    """Ar paruoštas kelių atpažinimo modelis (SAM 3); pirmą kartą paleidžia atsisiuntimą. Gatvių pavadinimai – atskirai."""
+    import sam3seg
+    import streets as st
+
+    st.ensure()
+    s = sam3seg.ensure()
+    return {"ready": s["status"] == "ready", **s}
+
+
 @app.post("/snow")
 async def snow(
     image: UploadFile = File(...),
     gsd: float = Form(...),
-    lat: float = Form(...),
-    lon: float = Form(...),
-    heading: float = Form(0.0),
+    lat: Optional[float] = Form(None),
+    lon: Optional[float] = Form(None),
 ):
-    """Drono nuotrauka (statmenai žemyn) → kelio ir šaligatvio vieta iš OSM (patikslinta pagal vaizdą), sniego ir
-    ženklinimo kaukės, nuvalytas plotas (%), ~5 m langeliai ir išvada. gsd – m/px šio vaizdo; lat, lon – centras;
-    heading – nuotraukos viršaus kryptis (°). Kol gatvių duomenys ruošiami – 409."""
+    """Drono nuotrauka (statmenai žemyn) → kelias ir šaligatvis (SAM 3, iš pačios nuotraukos), sniego ir ženklinimo
+    kaukės, nuvalytas plotas (%), ~5 m langeliai ir išvada; gatvės pavadinimas (OSM serveryje), jei duotos koordinatės.
+    gsd – m/px šio vaizdo. Kol modelis ruošiamas – 409."""
+    import sam3seg
     import snow as sn
     import streets as st
 
     if not (0.003 <= gsd <= 0.5):
         raise HTTPException(400, "Netinkamas GSD – patikrinkite skrydžio aukštį ir židinio nuotolį")
-    state = st.ensure()
+    state = sam3seg.ensure()
     if state["status"] != "ready":
-        raise HTTPException(409, state["message"] or "Ruošiami gatvių duomenys")
+        raise HTTPException(409, state["message"] or "Ruošiamas AI modelis")
     img = read_image(await image.read())
-    idx = st.index()
 
     def run():
-        h, w = img.shape[:2]
-        radius = math.hypot(w, h) / 2 * gsd + 30
-        ways = idx.near(lat, lon, radius)
-        res = sn.analyze(img, gsd, lat, lon, heading, ways, _vehicle_boxes(img))
-        res["street"] = idx.nearest(lat, lon)["street"]
+        masks = sam3seg.segment(img, sn.PROMPTS)
+        res = sn.analyze(img, gsd, masks, _vehicle_boxes(img))
+        st.ensure()
+        idx = st.index()
+        res["street"] = idx.nearest(lat, lon)["street"] if idx is not None and lat is not None and lon is not None else None
         return res
 
     return await run_in_threadpool(run)

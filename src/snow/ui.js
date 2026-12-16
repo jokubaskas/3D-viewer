@@ -188,7 +188,7 @@ export function createSnowUI(app) {
       </div>
       ${photos.length ? '' : `<div class="sn-help small muted">
           <p>${esc(t('Kaip fotografuoti: kamera statmenai žemyn (−90°), 30–60 m aukštis, nuotraukos su GPS (DJI JPG). Kiekviena nuotrauka vertinama atskirai.'))}</p>
-          <p>${esc(t('Kur kelias ir šaligatviai – imama iš OpenStreetMap duomenų šiame serveryje ir patikslinama pagal nuotrauką (GPS paklaida). Juose skaičiuojamas sniego plotas (automobiliai neįskaičiuojami) ir tikrinama, ar matomas ženklinimas.'))}</p>
+          <p>${esc(t('Kelias ir šaligatviai atpažįstami pačioje nuotraukoje (AI modelis SAM 3 – nereikia, kad jie būtų žemėlapiuose). Juose skaičiuojamas sniego plotas (automobiliai neįskaičiuojami) ir tikrinama, ar matomas ženklinimas.'))}</p>
           <p>${esc(t('Spalvos: žalia – nuvalyta, oranžinė – iš dalies, raudona – nenuvalyta.'))}</p></div>`}
       <div class="or-list">${list.map(card).join('')}</div>`;
     map.redraw();
@@ -293,10 +293,10 @@ export function createSnowUI(app) {
     let ai;
     try {
       ai = await app.ai();
-      // Kelių ir šaligatvių vieta imama iš OSM duomenų serveryje – pirmą kartą jie paruošiami (5–15 min.)
-      const st = await ai.streets([]);
+      // Kelias ir šaligatviai atpažįstami iš nuotraukos (SAM 3) – pirmą kartą serveris atsisiunčia modelį
+      const st = await ai.snowStatus();
       if (!st.ready) {
-        streetMsg = st.status === 'error' ? t('Gatvių duomenų paruošti nepavyko: {e}', { e: st.message || '' }) : t('Serveris ruošia gatvių ir šaligatvių duomenis (pirmą kartą 5–15 min.): {m}. Analizė prasidės automatiškai.', { m: st.message || '' });
+        streetMsg = st.status === 'error' ? t('Kelių atpažinimo modelio paruošti nepavyko: {e}', { e: st.message || '' }) : t('Serveris ruošia kelių atpažinimo AI modelį (pirmą kartą atsisiunčiama ~3,4 GB): {m}. Analizė prasidės automatiškai.', { m: st.message || '' });
         render();
         if (st.status !== 'error') streetTimer = setTimeout(() => !page.hidden && !run && analyzeAll(list), 20000);
         return;
@@ -323,7 +323,7 @@ export function createSnowUI(app) {
             p.foot = footprint(p.meta, p.W, p.H);
             [p.lat, p.lon] = pixelToLatLon(p.meta, p.W, p.H, p.W / 2, p.H / 2);
           }
-          p.result = await ai.snow(p.blob, p.gsd, { lat: p.lat, lon: p.lon, heading: p.heading });
+          p.result = await ai.snow(p.blob, p.gsd, { lat: p.lat, lon: p.lon });
           p.street = p.result.street || '';
           p.error = null;
         } catch (e) {
@@ -364,7 +364,7 @@ export function createSnowUI(app) {
             ${['road', 'sidewalk'].map((g) => `<tr><td>${esc(t(g === 'road' ? 'Kelias' : 'Šaligatvis'))}</td>${s[g]?.cleared_pct != null ? `<td>${s[g].area_m2 != null ? `${nf(s[g].area_m2)} m²` : '—'}</td><td>${s[g].snow_m2 != null ? `${nf(s[g].snow_m2)} m²` : '—'}</td><td><b>${nf(s[g].cleared_pct)} %</b></td>` : `<td colspan="3" class="muted">${esc(t('nerasta'))}</td>`}</tr>`).join('')}
           </table>
           <p>${esc(t('Ženklinimas matomas'))}: <b>${s.markings?.road_clear_tiles ? esc(t('{a} iš {b} nuvalytų kelio langelių', { a: s.markings.with_markings, b: s.markings.road_clear_tiles })) : '—'}</b></p>` : ''}
-          ${p.result?.osm ? `<p class="muted">${esc(t('Kelias ir šaligatviai – pagal OpenStreetMap; padėtis patikslinta pagal nuotrauką: {m} m, {r}°. Automobilių neįskaičiuota: {v}.', { m: nf(p.result.osm.shift_m, 1), r: p.result.osm.rot_deg, v: p.result.osm.vehicles }))}</p>` : ''}
+          ${p.result ? `<p class="muted">${esc(t('Kelias ir šaligatviai atpažinti iš nuotraukos (SAM 3). Automobilių neįskaičiuota: {v}.', { v: p.result.vehicles ?? 0 }))}</p>` : ''}
           <div class="sn-layers">
             ${p.result?.road_mask ? `<label class="check"><input type="checkbox" data-l="road" checked /> <i style="background:#ffc800"></i>${esc(t('Kelias'))}</label>
             <label class="check"><input type="checkbox" data-l="walk" checked /> <i style="background:#00c8ff"></i>${esc(t('Šaligatvis'))}</label>` : ''}
