@@ -166,6 +166,31 @@ export class AiClient {
     return this._req('snow/status');
   }
 
+  /** Administratoriaus pažymėjimas (PNG: 0 – nepažymėta, 1 – kelias, 2 – šaligatvis, 3 – kita) tai pačiai nuotraukai,
+   *  kuri siųsta į snow(); serveris išsaugo ir perapmoko atpažinimą. → {sha, cells, learned} */
+  snowLabels(blob, png, name = '') {
+    const fd = new FormData();
+    fd.append('image', blob, 'photo.jpg');
+    fd.append('labels', png, 'labels.png');
+    fd.append('name', name);
+    return this._req('snow/labels', { method: 'POST', body: fd });
+  }
+
+  /** Anksčiau išsaugoti nuotraukos štrichai (PNG Blob) arba null. sha – nuotraukos baitų SHA-256 (hex). */
+  async snowLabelsGet(sha) {
+    try {
+      const res = await fetch(this.url(`snow/labels/${sha}`));
+      return res.ok ? await res.blob() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Pamiršti visus pažymėjimus (vėl tik bendras modelis). */
+  snowLabelsReset() {
+    return this._req('snow/labels', { method: 'DELETE' });
+  }
+
   /** Gatvių pavadinimai taškams [[lat, lon], …] (serverio OSM duomenys). */
   streets(points) {
     return this._req('streets', { method: 'POST', body: JSON.stringify({ points }), headers: { 'Content-Type': 'application/json' } });

@@ -8,6 +8,7 @@ Veikia jūsų serveryje / kompiuteryje, be interneto ir be mokamų paslaugų:
   * /vehicle – automobilio spalva, kėbulas, markė, modelis (SigLIP 2, Apache 2.0).
   * /segment – objekto kontūras vienu spustelėjimu (pvz. krūvos kraštas).
   * /snow    – kelių ir šaligatvių valymo patikra drono nuotraukoje (kelias / šaligatvis – SAM 3, sniegas, ženklinimas; snow.py).
+  * /snow/labels – administratoriaus pažymėjimai (kelias / šaligatvis / kita), iš kurių mokomasi (snowlearn.py).
   * /streets – gatvių pavadinimai pagal koordinates (serveryje laikomi OSM duomenys; streets.py).
                Modelis: MobileSAM (Apache 2.0) – lengva Segment Anything versija.
 
@@ -33,7 +34,7 @@ import cv2
 import numpy as np
 import torch
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
@@ -767,9 +768,11 @@ def snow_status():
     import sam3seg
     import streets as st
 
+    import snowlearn
+
     st.ensure()
     s = sam3seg.ensure()
-    return {"ready": s["status"] == "ready", **s}
+    return {"ready": s["status"] == "ready", **s, "learned": snowlearn.info()}
 
 
 @app.post("/snow")
@@ -779,7 +782,8 @@ async def snow(
     lat: Optional[float] = Form(None),
     lon: Optional[float] = Form(None),
 ):
-    """Drono nuotrauka (statmenai žemyn) → kelias ir šaligatvis (SAM 3, iš pačios nuotraukos), sniego ir ženklinimo
+    """Drono nuotrauka (statmenai žemyn) → kelias ir šaligatvis (iš pačios nuotraukos: SAM 3 pagal aprašymus arba,
+    jei administratorius jau žymėjo, pagal išmoktą galvutę – snowlearn.py), sniego ir ženklinimo
     kaukės, nuvalytas plotas (%), ~5 m langeliai ir išvada; gatvės pavadinimas (OSM serveryje), jei duotos koordinatės.
     gsd – m/px šio vaizdo. Kol modelis ruošiamas – 409."""
     import sam3seg
@@ -794,14 +798,75 @@ async def snow(
     img = read_image(await image.read())
 
     def run():
-        masks = sam3seg.segment(img, sn.PROMPTS)
-        res = sn.analyze(img, gsd, masks, _vehicle_boxes(img))
+        import snowlearn
+
+        vis = sam3seg.vision(img)
+        probs = snowlearn.predict(sam3seg.pixel_features(vis[0]))
+        if probs is not None:  # apmokyta pagal administratoriaus pažymėjimus
+            surf = sn.surfaces_learned(probs, gsd, img.shape)
+            res = sn.analyze(img, gsd, None, _vehicle_boxes(img), surf=surf, source="learned")
+            res["learned_images"] = (snowlearn.info() or {}).get("images")
+        else:
+            masks = sam3seg.segment(img, sn.PROMPTS, vis=vis)
+            res = sn.analyze(img, gsd, masks, _vehicle_boxes(img))
         st.ensure()
         idx = st.index()
         res["street"] = idx.nearest(lat, lon)["street"] if idx is not None and lat is not None and lon is not None else None
         return res
 
     return await run_in_threadpool(run)
+
+
+@app.post("/snow/labels")
+async def snow_labels(image: UploadFile = File(...), labels: UploadFile = File(...), name: str = Form("")):
+    """Administratoriaus pažymėjimas (štrichai: PNG, 0 – nepažymėta, 1 – kelias, 2 – šaligatvis, 3 – kita) tai pačiai
+    nuotraukai, kuri siunčiama į /snow. Išsaugoma ir iš karto perapmokoma galvutė (snowlearn.py)."""
+    import hashlib
+
+    import sam3seg
+    import snowlearn
+
+    state = sam3seg.ensure()
+    if state["status"] != "ready":
+        raise HTTPException(409, state["message"] or "Ruošiamas AI modelis")
+    data = await image.read()
+    img = read_image(data)
+    lab = cv2.imdecode(np.frombuffer(await labels.read(), np.uint8), cv2.IMREAD_UNCHANGED)
+    if lab is None:
+        raise HTTPException(400, "Netinkamas pažymėjimo vaizdas")
+    if lab.ndim == 3:
+        lab = lab[..., 0]
+    if lab.shape[:2] != img.shape[:2]:
+        raise HTTPException(400, "Pažymėjimo ir nuotraukos dydžiai nesutampa")
+    lab = np.where(lab <= 3, lab, 0).astype(np.uint8)
+    sha = hashlib.sha256(data).hexdigest()
+
+    def run():
+        feats = sam3seg.pixel_features(sam3seg.vision(img)[0])
+        saved = snowlearn.save(sha, feats, lab, {"name": name[:200], "width": img.shape[1], "height": img.shape[0]})
+        return {"sha": sha, **saved, "learned": snowlearn.train()}
+
+    return await run_in_threadpool(run)
+
+
+@app.get("/snow/labels/{sha}")
+def snow_labels_get(sha: str):
+    """Anksčiau išsaugoti tos nuotraukos štrichai (PNG) – kad būtų galima tęsti taisymą."""
+    import snowlearn
+
+    png = snowlearn.scribble(sha)
+    if png is None:
+        raise HTTPException(404, "Nepažymėta")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/snow/labels")
+def snow_labels_reset():
+    """Pamiršti visus pažymėjimus – vėl naudojamas tik SAM 3 pagal aprašymus."""
+    import snowlearn
+
+    snowlearn.reset()
+    return {"ok": True}
 
 
 @app.post("/streets")

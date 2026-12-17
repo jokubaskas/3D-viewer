@@ -551,6 +551,6 @@ def test_inspection_items_isolation(env):
     def chk(c, uri):
         return c.get("/api/auth/check", headers={"X-Original-URI": uri}).status_code
 
-    for uri in ["/ai/snow", "/ai/streets"]:
+    for uri in ["/ai/snow", "/ai/streets", "/ai/snow/labels", "/ai/snow/labels/" + "a" * 64, "/ai/snow/status"]:
         assert chk(ca, uri) == 403, uri
         assert chk(adm, uri) == 204, uri
