@@ -1025,7 +1025,7 @@ const orthoApp = { toast, uploadToPortal: null };
 const orthoUI = createOrthoUI(orthoApp);
 const splatUI = createSplatUI({ toast });
 // Kelių valymo patikra (drono nuotraukos → AI: nuvalyta / nenuvalyta); įkėlimas klientui – per portalą
-const snowApp = { toast, loading: (on, text, p) => setLoading(on, text, p), ai: () => aiClient(), publish: null };
+const snowApp = { toast, loading: (on, text, p) => setLoading(on, text, p), cancellable: (text, p) => startCancellable(text, p), ai: () => aiClient(), publish: null };
 const snowUI = createSnowUI(snowApp);
 function openOrthoPage(o, opts) {
   if (odmUI.isOpen) odmUI.close();

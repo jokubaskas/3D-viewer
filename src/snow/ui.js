@@ -11,6 +11,7 @@ import { fileUrl } from '../portal/api.js';
 import { openOrtho } from '../ortho/raster.js';
 import { photoProblem, gsdOf, headingOf, pixelToLatLon, footprint, VERDICT, TILE_COLOR, toCsv, toGeoJson } from './geo.js';
 import { CLASSES, STATE_COLOR, normalizeTerritory, zonesForPhoto, aggregate, drawTerritory, hitTest, featureSize, territoryCsv, territoryGeoJson } from './territory.js';
+import { runDraft } from './draft.js';
 import { createTerritoryEditor } from './territory-ui.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -218,6 +219,7 @@ export function createSnowUI(app) {
     listOrthos: () => (app.orthos ? app.orthos.list() : Promise.resolve([])),
     openOrthoFile: (f) => setOrtho(f, f.name),
     openOrthoItem: (it) => app.orthos.open(it).then((src) => setOrtho(src, it.title)),
+    draft: async ({ terr: tt, signal, onStage }) => runDraft({ ai: await app.ai(), map, ortho, terr: tt, signal, onStage }),
     onExit: (r) => {
       if (r?.deleted && terrItem?.id === r.deleted) setTerritory(null, null);
       else if (r?.terr) setTerritory(r.terr, r.item);

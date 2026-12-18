@@ -91,10 +91,15 @@ export const nextId = (terr) => terr.features.reduce((m, f) => Math.max(m, f.id)
 /** Ruožai nuotraukai (serveriui): tik tie, kurie patenka į nuotrauką; koordinatės – šio vaizdo pikseliais. */
 export function zonesForPhoto(terr, meta, W, H) {
   if (!terr || !meta) return [];
-  const gsd = gsdOf(meta, W, H);
+  return zonesForImage(terr, (lon, lat) => latLonToPixel(meta, W, H, lat, lon), gsdOf(meta, W, H), W, H);
+}
+
+/** Tas pats bet kokiam vaizdui: toPix(lon, lat) → [x, y]; gsd – m/px. */
+export function zonesForImage(terr, toPix, gsd, W, H) {
+  if (!terr) return [];
   const out = [];
   for (const f of terr.features) {
-    const pts = ring(f.geometry).map(([lon, lat]) => latLonToPixel(meta, W, H, lat, lon));
+    const pts = ring(f.geometry).map(([lon, lat]) => toPix(lon, lat));
     const w = f.geometry.type === 'LineString' ? (f.properties.width || CLASSES[f.properties.cls].width) / gsd : 0;
     const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
     const m = w + 10 / gsd; // + 10 m – patikslinimo atsarga

@@ -172,6 +172,26 @@ export class AiClient {
     return this._req('snow/status');
   }
 
+  /** Teritorijos juodraštis iš ortofoto / palydovinės nuotraukos (šiaurė viršuje, gsd m/px): darbas serveryje fone.
+   *  zones – jau nubraižyti ruožai šio vaizdo pikseliais. → {id, total} */
+  snowDraft(blob, gsd, { zones = null, learned = true, signal } = {}) {
+    const fd = new FormData();
+    fd.append('image', blob, 'area.jpg');
+    fd.append('gsd', String(gsd));
+    if (zones?.length) fd.append('zones', JSON.stringify(zones));
+    fd.append('learned', String(learned));
+    return this._req('snow/draft', { method: 'POST', body: fd, signal });
+  }
+
+  /** → {status: running|done|error|cancelled, done, total, result?: {features:[{cls, pts}]}, error?} */
+  snowDraftGet(id, signal) {
+    return this._req(`snow/draft/${encodeURIComponent(id)}`, { signal });
+  }
+
+  snowDraftCancel(id) {
+    return this._req(`snow/draft/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
   /** Administratoriaus pažymėjimas (PNG: 0 – nepažymėta, 1 – kelias, 2 – šaligatvis, 3 – kita) tai pačiai nuotraukai,
    *  kuri siųsta į snow(); serveris išsaugo ir perapmoko atpažinimą. → {sha, cells, learned} */
   snowLabels(blob, png, name = '') {

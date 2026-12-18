@@ -18,7 +18,8 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 /**
  * @param {{map:import('../plan/map.js').PlanMap, side:HTMLElement, app:any, redraw:()=>void,
  *   openOrthoFile:(f:File)=>Promise<void>, openOrthoItem:(it:any)=>Promise<void>, listOrthos:()=>Promise<any[]>,
- *   photosOnMap:()=>boolean, setPhotosOnMap:(on:boolean)=>void, onExit:(r:{terr:any,item:any}|null)=>void}} o
+ *   photosOnMap:()=>boolean, setPhotosOnMap:(on:boolean)=>void, onExit:(r:{terr:any,item:any}|null)=>void,
+ *   draft?:(a:{terr:any, signal?:AbortSignal, onStage:(text:string, p:number)=>void})=>Promise<{features:any[], source:string}>}} o
  */
 export function createTerritoryEditor(o) {
   const { map, side, app } = o;
@@ -30,6 +31,7 @@ export function createTerritoryEditor(o) {
   let active = false;
   let orthos = null;
   let lastWidth = { road: CLASSES.road.width, sidewalk: CLASSES.sidewalk.width };
+  let draftIds = []; // paskutinio automatinio juodraščio ruožai (galima atšaukti)
 
   const feat = (id) => terr.features.find((f) => f.id === id);
   const toolDef = () => TOOLS.find((x) => x.id === tool);
@@ -40,6 +42,7 @@ export function createTerritoryEditor(o) {
     sel = null;
     tool = null;
     dirty = false;
+    draftIds = [];
     active = true;
     map.editable = true;
     map.clear();
@@ -162,6 +165,14 @@ export function createTerritoryEditor(o) {
         </div>
         <p class="small sn-hint">${esc(!tool ? t('Pasirinkite įrankį arba spustelėkite ruožą, kad jį pakeistumėte.') : toolDef().line ? t('Spustelėkite taškus išilgai gatvės ar šaligatvio vidurio; dukart arba Enter – užbaigti, Esc – nutraukti. Plotis keičiamas pasirinkus ruožą.') : t('Spustelėkite ploto kampus; dukart arba pirmas taškas – užbaigti, Esc – nutraukti.'))}</p>
         <div data-te="sel"></div>
+        <div class="sn-bg">
+          <b class="small">${esc(t('Automatinis juodraštis'))}</b>
+          <p class="small muted">${esc(t('Priartinkite norimą vietą ir paspauskite – AI pažymės matomos srities gatves ir šaligatvius plotais. Vaizdas – iš įkelto ortofoto (tik ta dalis, kurią jis dengia), kitaip iš palydovinės nuotraukos. Patikrinkite: klaidingus ruožus ištrinkite, kraštus patempkite.'))}</p>
+          <div class="pane-actions">
+            <button class="btn btn-outline btn-sm" type="button" data-te="draft" ${o.draft ? '' : 'disabled'}>${icon('magic')}${esc(t('Atpažinti matomą sritį'))}</button>
+            ${draftIds.length ? `<button class="btn btn-ghost btn-sm" type="button" data-te="undo-draft">${icon('undo')}${esc(t('Atšaukti juodraštį ({n})', { n: draftIds.length }))}</button>` : ''}
+          </div>
+        </div>
         <p class="small muted">${esc(t('Gatvių: {a}, šaligatvių: {b}.', { a: nRoad, b: nWalk }))}</p>
         <div class="sn-bg">
           <b class="small">${esc(t('Fonas'))}</b>
@@ -221,6 +232,15 @@ export function createTerritoryEditor(o) {
     } else if (a === 'ortho') side.querySelector('[data-te=ortho-file]').click();
     else if (a === 'import') side.querySelector('[data-te=import-file]').click();
     else if (a === 'del' && sel) remove(sel);
+    else if (a === 'draft') draft();
+    else if (a === 'undo-draft') {
+      const ids = new Set(draftIds);
+      terr.features = terr.features.filter((f) => !ids.has(f.id));
+      draftIds = [];
+      dirty = true;
+      select(null);
+      render();
+    }
     else if (a === 'export') download();
     else if (a === 'save') save();
     else if (a === 'exit') {
@@ -286,6 +306,41 @@ export function createTerritoryEditor(o) {
       }
     }
   });
+
+  /** Automatinis juodraštis matomai sričiai (o.draft – serverio darbas, žr. draft.js runDraft). */
+  async function draft() {
+    if (map.mode === 'draw') map.clear();
+    tool = null;
+    select(null);
+    const ac = app.cancellable ? app.cancellable(t('Ruošiamas vaizdas…'), 0) : null;
+    try {
+      const r = await o.draft({ terr, signal: ac?.signal, onStage: (text, p) => app.loading(true, text, p) });
+      let id = nextId(terr);
+      const added = [];
+      for (const f of r.features) {
+        if (f.ring.length < 3) continue;
+        const P = f.ring.map(([lon, lat]) => [+lon.toFixed(8), +lat.toFixed(8)]);
+        terr.features.push({ type: 'Feature', id, geometry: { type: 'Polygon', coordinates: [[...P, P[0]]] }, properties: { cls: f.cls, name: '' } });
+        added.push(id++);
+      }
+      draftIds = added;
+      if (added.length) dirty = true;
+      const nRoad = r.features.filter((f) => f.cls === 'road').length;
+      app.toast(
+        added.length
+          ? t('Pažymėta: gatvių {a}, šaligatvių {b} ({s}). Peržiūrėkite ir pataisykite.', { a: nRoad, b: added.length - nRoad, s: t(r.source === 'ortho' ? 'iš ortofoto' : 'iš palydovinės nuotraukos') })
+          : t('Naujų gatvių ar šaligatvių šioje srityje nerasta.'),
+        added.length ? 'success' : 'info',
+        8000,
+      );
+    } catch (err) {
+      if (err?.name !== 'AbortError') app.toast(t('Juodraščio paruošti nepavyko: {e}', { e: err.message }), 'error', 9000);
+    } finally {
+      app.loading(false);
+      render();
+      o.redraw();
+    }
+  }
 
   function download() {
     const a = document.createElement('a');

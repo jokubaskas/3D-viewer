@@ -314,6 +314,91 @@ def zone_surfaces(zmap: np.ndarray, zones: list):
     return np.isin(zmap, road_ids).astype(np.uint8), np.isin(zmap, walk_ids).astype(np.uint8)
 
 
+# ---------------------------------------------------------------------------- teritorijos juodraštis
+DRAFT_TILE = 1008        # SAM 3 įvesties dydis, px
+DRAFT_OVERLAP = 160      # plytelių persidengimas, px (kraštuose atpažįstama prasčiau – imamas vidurys)
+DRAFT_MIN_M2 = {"road": 25.0, "sidewalk": 4.0}
+DRAFT_EPS_M = 0.3        # kontūro supaprastinimas, m
+DRAFT_HOLE_M2 = 6.0      # mažesnės skylės (automobilis, šulinys) užpildomos
+
+
+def _starts(n: int, tile: int, step: int) -> list:
+    if n <= tile:
+        return [0]
+    return list(range(0, n - tile, step)) + [n - tile]
+
+
+def draft_windows(w: int, h: int, tile: int = DRAFT_TILE, overlap: int = DRAFT_OVERLAP) -> list:
+    """Didelio vaizdo plytelės (x, y, plotis, aukštis) ir kiekvienos „sava“ sritis (x0, y0, x1, y1) – be kraštų
+    persidengimo, kad susiūtose kaukėse neliktų plytelių kraštų klaidų."""
+    out = []
+    xs, ys = _starts(w, tile, tile - overlap), _starts(h, tile, tile - overlap)
+    for y in ys:
+        for x in xs:
+            tw, th = min(tile, w), min(tile, h)
+            own = (x if x == 0 else x + overlap // 2, y if y == 0 else y + overlap // 2,
+                   x + tw if x + tw >= w else x + tw - overlap // 2, y + th if y + th >= h else y + th - overlap // 2)
+            out.append(((x, y, tw, th), own))
+    return out
+
+
+def _bridge(outer, holes) -> list:
+    """Skylės (pvz. žiedo sala) sujungiamos su išoriniu kontūru nulinio pločio „pjūviu“ – lieka vienas žiedas
+    (redaktorius, GeoJSON ir ruožų rastras dirba su paprastais plotais)."""
+    ring = [tuple(map(float, p)) for p in outer]
+    for h in holes:
+        hp = [tuple(map(float, p)) for p in h]
+        R, H = np.array(ring), np.array(hp)
+        d = ((R[:, None, :] - H[None, :, :]) ** 2).sum(-1)
+        i, j = np.unravel_index(int(d.argmin()), d.shape)
+        ring = ring[:i + 1] + hp[j:] + hp[:j + 1] + ring[i:]
+    return ring
+
+
+def mask_polygons(mask: np.ndarray, gsd: float, min_m2: float, eps_m: float = DRAFT_EPS_M,
+                  hole_m2: float = DRAFT_HOLE_M2) -> list:
+    """Kaukė → plotai [[x, y], …] pikseliais (supaprastinti; skylės prijungtos pjūviu)."""
+    cs, hier = cv2.findContours(mask.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if hier is None:
+        return []
+    hier = hier[0]
+    eps = max(1.0, eps_m / gsd)
+    out = []
+    for i, c in enumerate(cs):
+        if hier[i][3] != -1 or cv2.contourArea(c) * gsd * gsd < min_m2:
+            continue
+        outer = cv2.approxPolyDP(c, eps, True)[:, 0]
+        if len(outer) < 3:
+            continue
+        holes, k = [], hier[i][2]
+        while k != -1:
+            if cv2.contourArea(cs[k]) * gsd * gsd >= hole_m2:
+                hh = cv2.approxPolyDP(cs[k], eps, True)[:, 0]
+                if len(hh) >= 3:
+                    holes.append(hh)
+            k = hier[k][0]
+        ring = _bridge(outer, holes)
+        if len(ring) > MAX_PTS:
+            ring = ring[:: -(-len(ring) // MAX_PTS)]
+        out.append([[round(x, 1), round(y, 1)] for x, y in ring])
+    return out
+
+
+def draft_polygons(road: np.ndarray, walk: np.ndarray, gsd: float, exclude: Optional[np.ndarray] = None) -> list:
+    """Teritorijos juodraštis: kelio ir šaligatvio kaukės → plotai pikseliais [{cls, pts}].
+    exclude – jau nubraižyti ruožai (su 0,5 m atsarga): ten nauji nesiūlomi."""
+    road = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_CLOSE, _disk(0.8 / gsd))
+    walk = cv2.morphologyEx(walk.astype(np.uint8), cv2.MORPH_CLOSE, _disk(0.4 / gsd)) & (1 - road)
+    if exclude is not None and exclude.any():
+        ex = 1 - cv2.dilate((exclude > 0).astype(np.uint8), _disk(0.5 / gsd))
+        road, walk = road & ex, walk & ex
+    feats = []
+    for cls, m in (("road", road), ("sidewalk", walk)):
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, _disk(0.3 / gsd))
+        feats += [{"cls": cls, "pts": p} for p in mask_polygons(m, gsd, DRAFT_MIN_M2[cls])]
+    return feats
+
+
 def vehicle_size_ok(box, gsd: float) -> bool:
     """Ar dėžutė realaus transporto priemonės dydžio (iki autobuso / vilkiko ~20 m). Klaidingos didelės dėžutės
     (pvz. žiedo sala) kitaip „išpjautų“ kelią."""
