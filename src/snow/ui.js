@@ -9,7 +9,7 @@ import { LKS94 } from '../geo/tm.js';
 import { readAllMeta } from '../odm/exif.js';
 import { fileUrl } from '../portal/api.js';
 import { openOrtho } from '../ortho/raster.js';
-import { photoProblem, gsdOf, headingOf, pixelToLatLon, footprint, VERDICT, TILE_COLOR, toCsv, toGeoJson } from './geo.js';
+import { photoProblem, gsdOf, headingOf, yawRelative, pixelToLatLon, footprint, VERDICT, TILE_COLOR, toCsv, toGeoJson } from './geo.js';
 import { CLASSES, STATE_COLOR, normalizeTerritory, zonesForPhoto, aggregate, drawTerritory, hitTest, featureSize, territoryCsv, territoryGeoJson } from './territory.js';
 import { runDraft } from './draft.js';
 import { createTerritoryEditor } from './territory-ui.js';
@@ -463,6 +463,8 @@ export function createSnowUI(app) {
     } finally {
       app.loading(false);
     }
+    const rel = yawRelative(metas);
+    for (const m of metas) if (m) m.yawRel = rel;
     photos = files
       .map((file, i) => {
         const m = metas[i] || {};
@@ -473,6 +475,20 @@ export function createSnowUI(app) {
     render();
     fitAll();
     await analyzeAll(photos.filter((p) => !p.error));
+  }
+  /** Nuotraukos padėtis žemėlapyje pagal kryptį (ir rankinį pasukimą). */
+  function placePhoto(p) {
+    p.heading = headingOf(p.meta);
+    p.foot = footprint(p.meta, p.W, p.H);
+    [p.lat, p.lon] = pixelToLatLon(p.meta, p.W, p.H, p.W / 2, p.H / 2);
+  }
+  /** Rankinis pasukimas (jei nuotrauka padėta ne ta kryptimi); su teritorija – perskaičiuojama. */
+  function rotatePhoto(p, deg) {
+    p.meta.rotFix = (((p.meta.rotFix || 0) + deg) % 360 + 360) % 360;
+    placePhoto(p);
+    map.redraw();
+    render();
+    if (terr && p.result) analyzeAll([p]);
   }
   async function analyzeAll(list) {
     if (!list.length) return;
@@ -507,9 +523,7 @@ export function createSnowUI(app) {
             const s = await shrink(p.file);
             Object.assign(p, s, { url: URL.createObjectURL(s.blob) });
             p.gsd = gsdOf(p.meta, p.W, p.H);
-            p.heading = headingOf(p.meta);
-            p.foot = footprint(p.meta, p.W, p.H);
-            [p.lat, p.lon] = pixelToLatLon(p.meta, p.W, p.H, p.W / 2, p.H / 2);
+            placePhoto(p);
           }
           p.result = await ai.snow(p.blob, p.gsd, { lat: p.lat, lon: p.lon, zones: terr ? zonesForPhoto(terr, p.meta, p.W, p.H) : null });
           p.street = p.result.street || '';
@@ -553,6 +567,7 @@ export function createSnowUI(app) {
       <div class="sn-dlg-head" style="--c:${colorOf(p)}">
         <div><h2>${esc(p.street || p.name)}</h2><p class="small muted">${esc(p.name)} · ${esc(coordText(p))}</p></div>
         <b class="sn-badge">${esc(v === 'error' ? t('Netinka') : v === 'wait' ? t('Laukia analizės') : t(VERDICT[v].label))}</b>
+        ${!viewer && p.meta && p.foot && !run ? `<button class="btn btn-ghost btn-sm" data-d="rot" title="${esc(t('Jei nuotrauka žemėlapyje padėta ne ta kryptimi'))}">${icon('refresh')}${esc(t('Pasukti 180°'))}</button>` : ''}
         <button class="btn btn-ghost icon-only" data-d="close" title="${esc(t('Uždaryti'))}">${icon('close')}</button>
       </div>
       <div class="sn-dlg-body">
@@ -593,6 +608,11 @@ export function createSnowUI(app) {
     document.body.append(d);
     d.addEventListener('close', () => d.remove());
     d.querySelector('[data-d=close]').addEventListener('click', () => d.close());
+    d.querySelector('[data-d=rot]')?.addEventListener('click', () => {
+      d.close();
+      rotatePhoto(p, 180);
+      app.toast(t('Nuotrauka pasukta 180°.'), 'success');
+    });
     d.showModal();
     const cv = d.querySelector('canvas');
     if (!cv) return;

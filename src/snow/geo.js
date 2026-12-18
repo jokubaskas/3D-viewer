@@ -20,8 +20,24 @@ export function gsdOf(meta, W, H) {
 }
 
 export function headingOf(meta) {
-  const y = meta.gimbalYaw ?? meta.yaw ?? 0;
+  // Kai kurie dronai (pvz. Anzu Raptor) gimbalo kryptį rašo drono atžvilgiu – tada kryptis = drono + gimbalo
+  // (žr. yawRelative); rotFix – rankinis pataisymas (pvz. 180°), jei nuotrauka vis tiek padėta ne ta kryptimi.
+  const y = (meta.yawRel ? (meta.yaw ?? 0) + (meta.gimbalYaw ?? 0) : meta.gimbalYaw ?? meta.yaw ?? 0) + (meta.rotFix || 0);
   return ((y % 360) + 360) % 360;
+}
+
+const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+
+/**
+ * Ar rinkinio gimbalo kryptis santykinė (drono atžvilgiu). DJI „GimbalYawDegree“ – nuo šiaurės, ir statmenai
+ * fotografuojant beveik sutampa su drono kryptimi. Jei gimbalo kryptis visose nuotraukose ~0°, o drono kryptis
+ * nuo jos smarkiai skiriasi (skrendant pirmyn–atgal – ~180°), ji santykinė.
+ */
+export function yawRelative(metas) {
+  const both = metas.filter((m) => m && m.gimbalYaw != null && m.yaw != null && (m.gimbalPitch == null || m.gimbalPitch < -75));
+  if (!both.length) return false;
+  if (!both.every((m) => Math.abs(wrap180(m.gimbalYaw)) < 5)) return false;
+  return both.some((m) => Math.abs(wrap180(m.yaw - m.gimbalYaw)) > 45);
 }
 
 /** Nuotraukos taškas (px, py) → [lat, lon]. */
