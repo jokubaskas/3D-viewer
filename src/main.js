@@ -19,7 +19,7 @@ import { showLogin, showInvite, showDown, changePasswordDialog, mfaDialog, audit
 import { createPortalUI } from './portal/ui.js';
 import { createHome } from './portal/home.js';
 import { createOrdersUI } from './portal/orders.js';
-import { api } from './portal/api.js';
+import { api, uploadFile, fileUrl } from './portal/api.js';
 import { $, $$, settings, saveSettings, viewport, viewer, gizmo, basemap, profile, items, state, app, toast, download, baseName, escapeHtml } from './app/core.js';
 import { screenshot } from './app/screenshot.js';
 import { syncSaveCard, openOdmSaveDialog } from './app/save.js';
@@ -1025,7 +1025,7 @@ const orthoApp = { toast, uploadToPortal: null };
 const orthoUI = createOrthoUI(orthoApp);
 const splatUI = createSplatUI({ toast });
 // Kelių valymo patikra (drono nuotraukos → AI: nuvalyta / nenuvalyta); įkėlimas klientui – per portalą
-const snowApp = { toast, loading: (on, text, p) => setLoading(on, text, p), ai: () => aiClient(), publish: null };
+const snowApp = { toast, loading: (on, text, p) => setLoading(on, text, p), cancellable: (text, p) => startCancellable(text, p), ai: () => aiClient(), publish: null };
 const snowUI = createSnowUI(snowApp);
 function openOrthoPage(o, opts) {
   if (odmUI.isOpen) odmUI.close();
@@ -1092,6 +1092,33 @@ const closePages = () => {
   });
   if (user.role === 'admin') orthoApp.uploadToPortal = (o) => portalUI.publishOrtho(o);
   if (user.role === 'admin') snowApp.publish = (o) => portalUI.publishInspection(o);
+  // Teritorijų žemėlapiai (kelių patikrai) – portalo įrašai „territory“ (tik administratoriui, klientams nepriskiriami)
+  if (user.role === 'admin')
+    snowApp.territories = {
+      list: () => api('items?kind=territory'),
+      async load(item) {
+        const f = item.files.find((x) => x.name.split('/').pop() === 'territory.geojson');
+        if (!f) throw new Error(tr('Teritorijos faile nėra duomenų'));
+        const r = await fetch(fileUrl(item, f), { credentials: 'same-origin' });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      },
+      async save({ id, title, data }) {
+        const it = id ? await api(`items/${id}`, { method: 'PATCH', body: { title } }) : await api('items', { method: 'POST', body: { kind: 'territory', title, clients: [] } });
+        await uploadFile(it.id, new Blob([JSON.stringify(data)], { type: 'application/geo+json' }), 'territory.geojson');
+        return it;
+      },
+      remove: (id) => api(`items/${id}`, { method: 'DELETE' }),
+    };
+  // Fono ortofoto teritorijai brėžti – portalo ortofoto įrašai (GeoTIFF skaitomas dalimis)
+  if (user.role === 'admin')
+    snowApp.orthos = {
+      list: () => api('items?kind=ortho').then((l) => l.filter((i) => i.files.some((f) => /\.tiff?$/i.test(f.name)))),
+      async open(item) {
+        const f = item.files.find((x) => /\.tiff?$/i.test(x.name));
+        return new URL(fileUrl(item, f), location.href).href;
+      },
+    };
   liveUI.setPortal({ role: user.role, portal: portalUI });
   const admin = user.role === 'admin';
   const portalTab = (tab) => () => (closePages(), portalUI.open(tab));

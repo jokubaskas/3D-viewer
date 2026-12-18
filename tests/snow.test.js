@@ -50,3 +50,63 @@ test('CSV ir GeoJSON', () => {
   assert.deepEqual(gj.features[0].geometry.coordinates, [25.28, 54.68]);
   assert.equal(gj.features[0].properties.verdict_lt, 'Nenuvalyta');
 });
+
+// ---------------------------------------------------------------- teritorijos žemėlapis
+import { latLonToPixel, normalizeTerritory, zonesForPhoto, aggregate, featureSize, territoryCsv, stateOf } from '../src/snow/territory.js';
+
+test('latLonToPixel – atvirkštinis pixelToLatLon (su kryptimi)', () => {
+  const meta = { lat: 54.9, lon: 23.87, relAlt: 50, f35: 24, gimbalYaw: 37 };
+  for (const [x, y] of [[0, 0], [4000, 0], [1234, 2500], [2000, 1500]]) {
+    const [la, lo] = pixelToLatLon(meta, 4000, 3000, x, y);
+    const [px, py] = latLonToPixel(meta, 4000, 3000, la, lo);
+    assert.ok(Math.abs(px - x) < 1e-3 && Math.abs(py - y) < 1e-3, `${px},${py}`);
+  }
+});
+
+test('normalizeTerritory – klasės, plotis, Multi* išskaidomi, netinkami atmetami', () => {
+  const t = normalizeTerritory({
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', geometry: { type: 'LineString', coordinates: [[23.87, 54.9], [23.871, 54.9]] }, properties: { highway: 'footway', width: 3 } },
+      { type: 'Feature', geometry: { type: 'MultiLineString', coordinates: [[[23.87, 54.9], [23.87, 54.901]], [[23.872, 54.9], [23.873, 54.9]]] }, properties: {} },
+      { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[23.87, 54.9], [23.871, 54.9], [23.871, 54.901], [23.87, 54.9]]] }, properties: { cls: 'šaligatvis' } },
+      { type: 'Feature', geometry: { type: 'Point', coordinates: [23.87, 54.9] }, properties: {} },
+      { type: 'Feature', geometry: { type: 'LineString', coordinates: [[500, 54.9], [23.871, 54.9]] }, properties: {} },
+    ],
+  });
+  assert.deepEqual(t.features.map((f) => [f.id, f.geometry.type, f.properties.cls, f.properties.width]), [
+    [1, 'LineString', 'sidewalk', 3], [2, 'LineString', 'road', 7], [3, 'LineString', 'road', 7], [4, 'Polygon', 'sidewalk', undefined],
+  ]);
+  assert.ok(Math.abs(featureSize(t.features[0]) - 64) < 1);
+  assert.throws(() => normalizeTerritory({ type: 'Feature' }));
+});
+
+test('zonesForPhoto – tik nuotraukoje esantys ruožai, plotis pikseliais; aggregate – ruožo išvada', () => {
+  const meta = { lat: 54.9, lon: 23.87, relAlt: 50, f35: 24, gimbalYaw: 0 };
+  const W = 2000, H = 1500;
+  const gsd = gsdOf(meta, W, H);
+  const [la0, lo0] = pixelToLatLon(meta, W, H, 1000, 0);
+  const [la1, lo1] = pixelToLatLon(meta, W, H, 1000, 1500);
+  const terr = normalizeTerritory({ type: 'FeatureCollection', features: [
+    { type: 'Feature', geometry: { type: 'LineString', coordinates: [[lo0, la0], [lo1, la1]] }, properties: { cls: 'road', width: 7 } },
+    { type: 'Feature', geometry: { type: 'LineString', coordinates: [[lo0 + 0.01, la0], [lo1 + 0.01, la1]] }, properties: { cls: 'road' } },
+  ] });
+  const z = zonesForPhoto(terr, meta, W, H);
+  assert.equal(z.length, 1);
+  assert.equal(z[0].kind, 'line');
+  assert.ok(Math.abs(z[0].pts[0][0] - 1000) < 0.2 && Math.abs(z[0].pts[0][1]) < 0.2 && Math.abs(z[0].w - 7 / gsd) < 0.2);
+  const photos = [{ result: { zones: [{ id: 1, area_m2: 100, snow_m2: 2 }] } }, { result: { zones: [{ id: 1, area_m2: 100, snow_m2: 30 }] } }];
+  const s = aggregate(terr, photos);
+  assert.equal(s.get(1).state, 'partial');
+  assert.equal(s.get(1).cleared, 84);
+  assert.ok(!s.has(2));
+  assert.match(territoryCsv(terr, s).split('\r\n')[2], /Nenufotografuota/);
+  assert.equal(stateOf('sidewalk', 0.05, 10), 'ok');
+  assert.equal(stateOf('road', 0.5, 1), 'none');
+});
+
+test('normalizeTerritory – savi ruožų id išlaikomi (rezultatai į juos rodo)', () => {
+  const L = (id) => ({ type: 'Feature', id, geometry: { type: 'LineString', coordinates: [[23.87, 54.9], [23.871, 54.9]] }, properties: { cls: 'road', width: 7 } });
+  const t2 = normalizeTerritory({ type: 'FeatureCollection', features: [L(5), L(5), L(2), L('x')] });
+  assert.deepEqual(t2.features.map((f) => f.id), [5, 1, 2, 3]);
+});

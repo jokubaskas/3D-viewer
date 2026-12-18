@@ -79,7 +79,7 @@ SMTP_FROM_NAME = os.environ.get("SMTP_FROM_NAME", "Atea 3D Matuoklis").strip()
 SMTP_SECURITY = (os.environ.get("SMTP_SECURITY", "").strip().lower() or ("ssl" if SMTP_PORT == 465 else "starttls"))
 MAIL_ON = bool(SMTP_HOST and SMTP_FROM)
 COOKIE = "atea_sess"
-KINDS = {"model", "stream", "report", "recording", "ortho", "inspection"}
+KINDS = {"model", "stream", "report", "recording", "ortho", "inspection", "territory"}
 MIN_PW = 10
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -820,7 +820,8 @@ async def items_create(req: Request):
         return item_json(con, con.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone(), True)
 
 
-KIND_LT = {"model": "3D modelis", "ortho": "Ortofoto žemėlapis", "report": "Ataskaita", "recording": "Įrašas", "stream": "Gyva transliacija"}
+KIND_LT = {"model": "3D modelis", "ortho": "Ortofoto žemėlapis", "report": "Ataskaita", "recording": "Įrašas", "stream": "Gyva transliacija",
+           "territory": "Teritorijos žemėlapis"}
 
 
 def set_clients(con, iid: int, ids):

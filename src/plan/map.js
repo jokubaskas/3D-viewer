@@ -27,6 +27,7 @@ export class PlanMap {
     this.mode = null; // null | 'draw' | 'home'
     this.basemap = 'satellite';
     this.editable = true; // ar galima tempti viršūnes
+    this.line = false; // true – brėžiama atvira linija (pvz. gatvės ašis), ne plotas
     this.color = opts.color || '#00e5ff';
     this.tiles = new Map();
     this._raf = 0;
@@ -138,12 +139,12 @@ export class PlanMap {
     g.beginPath();
     P.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
     if (this.mode === 'draw' && this._hover) g.lineTo(...this._hover);
-    if (this.closed) g.closePath();
-    g.fill();
+    if (this.closed && !this.line) g.closePath();
+    if (!this.line) g.fill();
     g.stroke();
     if (!this.editable && this.mode !== 'draw') return;
     P.forEach(([x, y], i) => {
-      g.fillStyle = i === 0 && this.mode === 'draw' && P.length >= 3 ? '#ffd23f' : '#fff';
+      g.fillStyle = i === 0 && this.mode === 'draw' && P.length >= 3 && !this.line ? '#ffd23f' : '#fff';
       g.beginPath();
       g.arc(x, y, 5.5, 0, Math.PI * 2);
       g.fill();
@@ -155,6 +156,7 @@ export class PlanMap {
     if (this.closed && this.mode !== 'draw') {
       g.fillStyle = 'rgba(255,255,255,0.55)';
       P.forEach(([x, y], i) => {
+        if (this.line && i === P.length - 1) return;
         const [x2, y2] = P[(i + 1) % P.length];
         g.beginPath();
         g.arc((x + x2) / 2, (y + y2) / 2, 3.5, 0, Math.PI * 2);
@@ -195,7 +197,7 @@ export class PlanMap {
   }
   setPolygon(pts) {
     this.poly = pts.map((p) => [p[0], p[1]]);
-    this.closed = pts.length >= 3;
+    this.closed = pts.length >= this._min;
     this.mode = null;
     this.opts.onChange?.();
     this.redraw();
@@ -218,8 +220,11 @@ export class PlanMap {
     this.opts.onChange?.();
     this.redraw();
   }
+  get _min() {
+    return this.line ? 2 : 3;
+  }
   _close() {
-    if (this.poly.length < 3) return;
+    if (this.poly.length < this._min) return;
     this.closed = true;
     this.mode = null;
     this._hover = null;
@@ -237,7 +242,9 @@ export class PlanMap {
     const near = (x, y, P, r = 9) => P.findIndex(([px, py]) => (px - x) ** 2 + (py - y) ** 2 < r * r);
     const mids = () => {
       const P = this.poly.map((p) => this.toScreen(p));
-      return P.map(([x, y], i) => [(x + P[(i + 1) % P.length][0]) / 2, (y + P[(i + 1) % P.length][1]) / 2]);
+      const M = P.map(([x, y], i) => [(x + P[(i + 1) % P.length][0]) / 2, (y + P[(i + 1) % P.length][1]) / 2]);
+      if (this.line) M[M.length - 1] = [-1e9, -1e9]; // linija – be uždarančios kraštinės
+      return M;
     };
     cv.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -337,7 +344,7 @@ export class PlanMap {
         return this.opts.onHome?.(this.toLL(x, y));
       }
       if (this.mode !== 'draw') return this.opts.onClick?.(this.toLL(x, y), [x, y]);
-      if (this.poly.length >= 3 && near(x, y, [this.toScreen(this.poly[0])]) === 0) return this._close();
+      if (!this.line && this.poly.length >= 3 && near(x, y, [this.toScreen(this.poly[0])]) === 0) return this._close();
       this.poly.push(this.toLL(x, y));
       this.opts.onChange?.();
       this.redraw();
@@ -345,7 +352,7 @@ export class PlanMap {
     cv.addEventListener('dblclick', (e) => {
       e.preventDefault();
       if (this.mode !== 'draw') return;
-      if (this.poly.length > 3) this.poly.pop();
+      if (this.poly.length > this._min) this.poly.pop();
       this._close();
     });
     // Dešiniu pelės mygtuku ant viršūnės – pašalinti
@@ -353,7 +360,7 @@ export class PlanMap {
       e.preventDefault();
       const [x, y] = pos(e);
       const i = near(x, y, this.poly.map((p) => this.toScreen(p)));
-      if (i >= 0 && this.poly.length > 3 && (this.editable || this.mode === 'draw')) {
+      if (i >= 0 && this.poly.length > this._min && (this.editable || this.mode === 'draw')) {
         this.poly.splice(i, 1);
         this.opts.onChange?.();
         this.redraw();

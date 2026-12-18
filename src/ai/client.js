@@ -148,12 +148,18 @@ export class AiClient {
   }
 
   // ---------------------------------------------------------------- kelių valymo patikra
-  /** Drono nuotrauka (statmenai žemyn) → kelias / šaligatvis (atpažinti iš nuotraukos), sniegas, ženklinimas, išvada.
-   *  gsd – m/px šio vaizdo; lat, lon – nuotraukos centras (tik gatvės pavadinimui serveryje). */
-  snow(blob, gsd, { lat, lon, signal } = {}) {
+  /** Drono nuotrauka (statmenai žemyn) → kelias / šaligatvis (iš teritorijos žemėlapio – zones, arba atpažinti iš
+   *  nuotraukos), sniegas, ženklinimas, išvada. gsd – m/px šio vaizdo; lat, lon – nuotraukos centras (tik gatvės
+   *  pavadinimui serveryje). */
+  snow(blob, gsd, { lat, lon, zones = null, align = true, signal } = {}) {
     const fd = new FormData();
     fd.append('image', blob, 'photo.jpg');
     fd.append('gsd', String(gsd));
+    // Teritorijos žemėlapio ruožai šios nuotraukos pikseliais – tada sniegas vertinamas tik juose
+    if (zones) {
+      fd.append('zones', JSON.stringify(zones));
+      fd.append('align', align ? 'true' : 'false');
+    }
     if (Number.isFinite(lat) && Number.isFinite(lon)) {
       fd.append('lat', String(lat));
       fd.append('lon', String(lon));
@@ -164,6 +170,26 @@ export class AiClient {
   /** Ar paruoštas kelių atpažinimo modelis; pirmą kartą serveris jį atsisiunčia. → {ready, status, message} */
   snowStatus() {
     return this._req('snow/status');
+  }
+
+  /** Teritorijos juodraštis iš ortofoto / palydovinės nuotraukos (šiaurė viršuje, gsd m/px): darbas serveryje fone.
+   *  zones – jau nubraižyti ruožai šio vaizdo pikseliais. → {id, total} */
+  snowDraft(blob, gsd, { zones = null, learned = true, signal } = {}) {
+    const fd = new FormData();
+    fd.append('image', blob, 'area.jpg');
+    fd.append('gsd', String(gsd));
+    if (zones?.length) fd.append('zones', JSON.stringify(zones));
+    fd.append('learned', String(learned));
+    return this._req('snow/draft', { method: 'POST', body: fd, signal });
+  }
+
+  /** → {status: running|done|error|cancelled, done, total, result?: {features:[{cls, pts}]}, error?} */
+  snowDraftGet(id, signal) {
+    return this._req(`snow/draft/${encodeURIComponent(id)}`, { signal });
+  }
+
+  snowDraftCancel(id) {
+    return this._req(`snow/draft/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   /** Administratoriaus pažymėjimas (PNG: 0 – nepažymėta, 1 – kelias, 2 – šaligatvis, 3 – kita) tai pačiai nuotraukai,

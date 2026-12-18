@@ -213,3 +213,90 @@ def test_learned_head_from_strokes(tmp_path, monkeypatch):
     snowlearn.train(epochs=20)
     snowlearn.reset()
     assert snowlearn.info() is None and snowlearn.scribble(sha) is None
+
+
+# ---------------------------------------------------------------- teritorijos žemėlapis
+def _zones():
+    return [
+        {"id": 1, "cls": "road", "kind": "line", "pts": [[300, -50], [300, 450]], "w": 140},        # 7 m kelias (x 230–370)
+        {"id": 2, "cls": "sidewalk", "kind": "line", "pts": [[390, -50], [390, 450]], "w": 40},     # 2 m šaligatvis
+        {"id": 3, "cls": "sidewalk", "kind": "poly", "pts": [[190, 0], [230, 0], [230, 400], [190, 400]]},
+    ]
+
+
+def test_parse_zones_validation():
+    z = snow.parse_zones(_zones())
+    assert len(z) == 3 and z[0]["w"] == 140
+    for bad in ([{"id": 0, "cls": "road", "kind": "line", "pts": [[0, 0], [1, 1]], "w": 5}],
+                [{"id": 1, "cls": "grass", "kind": "line", "pts": [[0, 0], [1, 1]], "w": 5}],
+                [{"id": 1, "cls": "road", "kind": "poly", "pts": [[0, 0], [1, 1]]}],
+                [{"id": 1, "cls": "road", "kind": "line", "pts": [[0, 0], [1, 1]], "w": 0}],
+                {"id": 1}):
+        with pytest.raises((ValueError, KeyError, TypeError)):
+            snow.parse_zones(bad)
+
+
+def test_zones_raster_and_stats():
+    zl = snow.parse_zones(_zones())
+    zmap = snow.rasterize_zones(zl, (H, W))
+    assert (zmap[:, 240:360] == 1).all() and (zmap[:, 375:405] == 2).all() and (zmap[:, 195:228] == 3).all()
+    assert not zmap[:, :180].any()
+    img, cars = scene()
+    road, walk = snow.zone_surfaces(zmap, zl)
+    r = snow.analyze(img, GSD, None, cars, surf=(road, walk), source="territory", zmap=zmap)
+    z = {x["id"]: x for x in r["zones"]}
+    assert z[1]["area_m2"] > 120 and z[1]["snow_m2"] < 0.03 * z[1]["area_m2"]   # kelias nuvalytas (automobilis išimtas)
+    assert z[3]["snow_m2"] > 0.8 * z[3]["area_m2"]                              # kairysis šaligatvis apsnigtas
+    assert z[2]["snow_m2"] < 0.1 * z[2]["area_m2"]                              # dešinysis nuvalytas
+    assert r["summary"]["verdict"] == "bad"
+
+
+def test_align_zones_fixes_gps_shift():
+    zl = snow.parse_zones(_zones())
+    truth = snow.rasterize_zones(zl, (H, W))
+    seen = np.isin(truth, [1]).astype(np.uint8)                   # nuotraukoje matomas kelias
+    shifted = snow.parse_zones([{**z, "pts": [[x + 50, y - 20] for x, y in z["pts"]]} for z in _zones()])  # GPS: 2,5 m / 1 m
+    zmap = snow.rasterize_zones(shifted, (H, W))
+    out, info = snow.align_zones(zmap, [1], seen, GSD)
+    assert info["status"] == "aligned" and abs(info["dx_m"] + 2.5) < 0.3 and info["iou"] > 0.9 > info["iou_gps"]
+    assert (out[:, 245:355] == 1).mean() > 0.95
+    # kelias nematomas (apsnigtas) – paliekama pagal GPS
+    out2, info2 = snow.align_zones(zmap, [1], np.zeros_like(seen), GSD)
+    assert info2["status"] == "skipped" and (out2 == zmap).all()
+
+
+def test_draft_windows_cover_image():
+    for w, h in [(500, 400), (1008, 1008), (2500, 1300), (3001, 1009)]:
+        cov = np.zeros((h, w), np.uint8)
+        for (x, y, tw, th), (x0, y0, x1, y1) in snow.draft_windows(w, h):
+            assert 0 <= x and x + tw <= w and 0 <= y and y + th <= h
+            assert x <= x0 < x1 <= x + tw and y <= y0 < y1 <= y + th
+            cov[y0:y1, x0:x1] = 1
+        assert cov.all()
+
+
+def test_draft_polygons_roundabout_and_exclude():
+    gsd = 0.2
+    road = np.zeros((600, 600), np.uint8)
+    cv2.circle(road, (300, 300), 150, 1, -1)
+    cv2.circle(road, (300, 300), 80, 0, -1)       # žiedo sala – skylė
+    road[290:310, 0:600] = 0
+    road[280:320, 450:600] = 1                    # įvažiavimas
+    walk = np.zeros_like(road)
+    walk[100:110, 0:200] = 1                      # 2 m pločio šaligatvis
+    walk[500:503, 500:503] = 1                    # per mažas
+    feats = snow.draft_polygons(road, walk, gsd)
+    roads = [f for f in feats if f["cls"] == "road"]
+    walks = [f for f in feats if f["cls"] == "sidewalk"]
+    assert len(roads) >= 1 and len(walks) == 1
+    # Rastrizuotas juodraštis atkuria kelią su sala (skylė prijungta pjūviu)
+    zl = [{"id": i + 1, "cls": f["cls"], "kind": "poly", "pts": f["pts"]} for i, f in enumerate(feats)]
+    zmap = snow.rasterize_zones(zl, road.shape)
+    got = np.isin(zmap, [z["id"] for z in zl if z["cls"] == "road"])
+    ref = cv2.morphologyEx(road, cv2.MORPH_CLOSE, snow._disk(0.8 / gsd)) > 0
+    iou = (got & ref).sum() / (got | ref).sum()
+    assert iou > 0.9
+    assert not got[300, 300]                      # sala liko tuščia
+    # Jau nubraižyta – nesiūloma dar kartą
+    again = snow.draft_polygons(road, walk, gsd, exclude=zmap)
+    assert not again

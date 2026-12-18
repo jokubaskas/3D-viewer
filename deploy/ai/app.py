@@ -9,6 +9,7 @@ Veikia jūsų serveryje / kompiuteryje, be interneto ir be mokamų paslaugų:
   * /segment – objekto kontūras vienu spustelėjimu (pvz. krūvos kraštas).
   * /snow    – kelių ir šaligatvių valymo patikra drono nuotraukoje (kelias / šaligatvis – SAM 3, sniegas, ženklinimas; snow.py).
   * /snow/labels – administratoriaus pažymėjimai (kelias / šaligatvis / kita), iš kurių mokomasi (snowlearn.py).
+  * /snow/draft – teritorijos žemėlapio juodraštis iš ortofoto ar palydovinės nuotraukos (fone, su eiga).
   * /streets – gatvių pavadinimai pagal koordinates (serveryje laikomi OSM duomenys; streets.py).
                Modelis: MobileSAM (Apache 2.0) – lengva Segment Anything versija.
 
@@ -781,34 +782,70 @@ async def snow(
     gsd: float = Form(...),
     lat: Optional[float] = Form(None),
     lon: Optional[float] = Form(None),
+    zones: Optional[str] = Form(None),
+    align: bool = Form(True),
 ):
-    """Drono nuotrauka (statmenai žemyn) → kelias ir šaligatvis (iš pačios nuotraukos: SAM 3 pagal aprašymus arba,
-    jei administratorius jau žymėjo, pagal išmoktą galvutę – snowlearn.py), sniego ir ženklinimo
-    kaukės, nuvalytas plotas (%), ~5 m langeliai ir išvada; gatvės pavadinimas (OSM serveryje), jei duotos koordinatės.
-    gsd – m/px šio vaizdo. Kol modelis ruošiamas – 409."""
+    """Drono nuotrauka (statmenai žemyn) → kelias ir šaligatvis, sniego ir ženklinimo kaukės, nuvalytas plotas (%),
+    ~5 m langeliai ir išvada; gatvės pavadinimas (OSM serveryje), jei duotos koordinatės. gsd – m/px šio vaizdo.
+
+    Kelias ir šaligatvis:
+      * zones (JSON) – teritorijos žemėlapio ruožai nuotraukos pikseliais (snow.parse_zones): sniegas vertinamas tik
+        juose, grąžinami ir kiekvieno ruožo plotai; align – ruožai patikslinami pagal nuotraukoje matomą kelią
+        (GPS / krypties paklaida, ±4 m, ±2°). AI modelis tam nebūtinas – kol jis ruošiamas, padėtis pagal GPS;
+      * kitaip – iš pačios nuotraukos: SAM 3 pagal aprašymus arba, jei administratorius jau žymėjo, išmokta galvutė
+        (snowlearn.py). Kol modelis ruošiamas – 409."""
     import sam3seg
     import snow as sn
     import streets as st
 
     if not (0.003 <= gsd <= 0.5):
         raise HTTPException(400, "Netinkamas GSD – patikrinkite skrydžio aukštį ir židinio nuotolį")
+    zl = None
+    if zones:
+        try:
+            zl = sn.parse_zones(json.loads(zones))
+        except (ValueError, KeyError, TypeError) as e:
+            raise HTTPException(400, f"Netinkami teritorijos ruožai: {e}") from e
     state = sam3seg.ensure()
-    if state["status"] != "ready":
+    if zl is None and state["status"] != "ready":
         raise HTTPException(409, state["message"] or "Ruošiamas AI modelis")
     img = read_image(await image.read())
+
+    def seen_road(vis):
+        """Nuotraukoje matomas kelias (padėčiai patikslinti): išmokta galvutė arba SAM 3 „road“."""
+        import snowlearn
+
+        probs = snowlearn.predict(sam3seg.pixel_features(vis[0]))
+        if probs is not None:
+            return sn.surfaces_learned(probs, gsd, img.shape)[0]
+        m = np.zeros(img.shape[:2], np.uint8)
+        for mk, _ in sam3seg.segment(img, ["road"], vis=vis)["road"]:
+            m |= mk.astype(np.uint8)
+        return m
 
     def run():
         import snowlearn
 
-        vis = sam3seg.vision(img)
-        probs = snowlearn.predict(sam3seg.pixel_features(vis[0]))
-        if probs is not None:  # apmokyta pagal administratoriaus pažymėjimus
-            surf = sn.surfaces_learned(probs, gsd, img.shape)
-            res = sn.analyze(img, gsd, None, _vehicle_boxes(img), surf=surf, source="learned")
-            res["learned_images"] = (snowlearn.info() or {}).get("images")
+        if zl is not None:
+            zmap = sn.rasterize_zones(zl, img.shape)
+            info = {"status": "off"}
+            if align and zmap.any():
+                if sam3seg.ensure()["status"] == "ready":
+                    zmap, info = sn.align_zones(zmap, [z["id"] for z in zl if z["cls"] == "road"], seen_road(sam3seg.vision(img)), gsd)
+                else:
+                    info = {"status": "no_model"}
+            res = sn.analyze(img, gsd, None, _vehicle_boxes(img), surf=sn.zone_surfaces(zmap, zl), source="territory", zmap=zmap)
+            res["align"] = info
         else:
-            masks = sam3seg.segment(img, sn.PROMPTS, vis=vis)
-            res = sn.analyze(img, gsd, masks, _vehicle_boxes(img))
+            vis = sam3seg.vision(img)
+            probs = snowlearn.predict(sam3seg.pixel_features(vis[0]))
+            if probs is not None:  # apmokyta pagal administratoriaus pažymėjimus
+                surf = sn.surfaces_learned(probs, gsd, img.shape)
+                res = sn.analyze(img, gsd, None, _vehicle_boxes(img), surf=surf, source="learned")
+                res["learned_images"] = (snowlearn.info() or {}).get("images")
+            else:
+                masks = sam3seg.segment(img, sn.PROMPTS, vis=vis)
+                res = sn.analyze(img, gsd, masks, _vehicle_boxes(img))
         st.ensure()
         idx = st.index()
         res["street"] = idx.nearest(lat, lon)["street"] if idx is not None and lat is not None and lon is not None else None
@@ -866,6 +903,116 @@ def snow_labels_reset():
     import snowlearn
 
     snowlearn.reset()
+    return {"ok": True}
+
+
+# Teritorijos juodraštis – ilgas darbas (daug plytelių), todėl fone: POST pradeda, GET – eiga ir rezultatas
+# (Cloudflare tunelis nutraukia ilgiau nei ~100 s trunkančias užklausas). Vienu metu – vienas.
+DRAFT_MAX_SIDE = 6000
+_drafts: dict = {}
+_draft_lock = threading.Lock()
+
+
+def _draft_gc():
+    now = time.time()
+    for k in [k for k, v in _drafts.items() if now - v["created"] > 3600 and v["status"] != "running"]:
+        _drafts.pop(k, None)
+
+
+@app.post("/snow/draft")
+async def snow_draft(
+    image: UploadFile = File(...),
+    gsd: float = Form(...),
+    zones: Optional[str] = Form(None),
+    learned: bool = Form(True),
+):
+    """Teritorijos žemėlapio juodraštis: ortofoto ar palydovinė nuotrauka (šiaurė viršuje, gsd – m/px) → gatvių ir
+    šaligatvių plotai šio vaizdo pikseliais. Vaizdas skaidomas į SAM 3 plyteles; kelias ir šaligatvis – kaip /snow
+    (išmokta galvutė, jei learned ir ji yra, kitaip SAM 3 pagal aprašymus). zones – jau nubraižyti ruožai (pikseliais):
+    ten nauji nesiūlomi. Grąžina {id}; eiga ir rezultatas – GET /snow/draft/{id}."""
+    import uuid
+
+    import sam3seg
+    import snow as sn
+
+    if not (0.02 <= gsd <= 1.0):
+        raise HTTPException(400, "Netinkamas vaizdo mastelis (m/px)")
+    zl = None
+    if zones:
+        try:
+            zl = sn.parse_zones(json.loads(zones))
+        except (ValueError, KeyError, TypeError) as e:
+            raise HTTPException(400, f"Netinkami teritorijos ruožai: {e}") from e
+    state = sam3seg.ensure()
+    if state["status"] != "ready":
+        raise HTTPException(409, state["message"] or "Ruošiamas AI modelis")
+    img = read_image(await image.read())
+    h, w = img.shape[:2]
+    if max(h, w) > DRAFT_MAX_SIDE:
+        raise HTTPException(400, f"Per didelis vaizdas (iki {DRAFT_MAX_SIDE} px)")
+    with _draft_lock:
+        _draft_gc()
+        if any(v["status"] == "running" for v in _drafts.values()):
+            raise HTTPException(409, "Jau ruošiamas kitas juodraštis – palaukite")
+        wins = sn.draft_windows(w, h)
+        jid = uuid.uuid4().hex
+        job = _drafts[jid] = {"status": "running", "done": 0, "total": len(wins), "created": time.time(), "cancel": False}
+
+    def work():
+        import snowlearn
+
+        try:
+            road = np.zeros((h, w), np.uint8)
+            walk = np.zeros((h, w), np.uint8)
+            src = None
+            for (x, y, tw, th), (ox0, oy0, ox1, oy1) in wins:
+                if job["cancel"]:
+                    job["status"] = "cancelled"
+                    return
+                crop = img[y:y + th, x:x + tw]
+                if (crop.max(axis=2) < 8).mean() < 0.9:  # ne tuščia (be duomenų – juoda)
+                    vis = sam3seg.vision(crop)
+                    probs = snowlearn.predict(sam3seg.pixel_features(vis[0])) if learned else None
+                    if probs is not None:
+                        r, k = sn.surfaces_learned(probs, gsd, crop.shape)
+                        src = "learned"
+                    else:
+                        r, k = sn.surfaces(sam3seg.segment(crop, sn.PROMPTS, vis=vis), gsd, crop.shape[:2])
+                        src = src or "sam3"
+                    sl = (slice(oy0, oy1), slice(ox0, ox1))
+                    road[sl] = r[oy0 - y:oy1 - y, ox0 - x:ox1 - x]
+                    walk[sl] = k[oy0 - y:oy1 - y, ox0 - x:ox1 - x]
+                job["done"] += 1
+            exclude = sn.rasterize_zones(zl, img.shape) if zl else None
+            job["result"] = {"features": sn.draft_polygons(road, walk, gsd, exclude), "source": src, "width": w, "height": h}
+            job["status"] = "done"
+        except Exception as e:  # pragma: no cover – klaida parodoma naudotojui
+            print(f"[ai] /snow/draft: {e}", flush=True)
+            job["error"] = str(e)
+            job["status"] = "error"
+
+    threading.Thread(target=work, daemon=True).start()
+    return {"id": jid, "total": len(wins)}
+
+
+@app.get("/snow/draft/{jid}")
+def snow_draft_get(jid: str):
+    job = _drafts.get(jid)
+    if job is None:
+        raise HTTPException(404, "Nerastas")
+    out = {k: job[k] for k in ("status", "done", "total")}
+    if job["status"] == "done":
+        out["result"] = job["result"]
+    elif job["status"] == "error":
+        out["error"] = job.get("error")
+    return out
+
+
+@app.delete("/snow/draft/{jid}")
+def snow_draft_cancel(jid: str):
+    job = _drafts.get(jid)
+    if job is not None and job["status"] == "running":
+        job["cancel"] = True
     return {"ok": True}
 
 

@@ -215,6 +215,190 @@ def _png_b64(mask: np.ndarray, max_side: int = 800) -> str:
     return base64.b64encode(buf.tobytes()).decode()
 
 
+# ---------------------------------------------------------------------------- teritorijos žemėlapis
+MAX_ZONES = 3000
+MAX_PTS = 5000
+
+
+def parse_zones(data) -> list:
+    """Teritorijos ruožai nuotraukos pikseliais (naršyklė juos perskaičiuoja iš WGS84 pagal nuotraukos GPS):
+    [{"id": int ≥ 1, "cls": "road"|"sidewalk", "kind": "line"|"poly", "pts": [[x, y], …], "w": plotis px (linijai)}]."""
+    if not isinstance(data, list) or len(data) > MAX_ZONES:
+        raise ValueError("zones")
+    out = []
+    for z in data:
+        zid, cls, kind, pts = int(z["id"]), z["cls"], z["kind"], z["pts"]
+        if not (1 <= zid < 1_000_000) or cls not in GROUPS or kind not in ("line", "poly") or not isinstance(pts, list):
+            raise ValueError("zone")
+        if not (2 <= len(pts) <= MAX_PTS) or (kind == "poly" and len(pts) < 3):
+            raise ValueError("zone pts")
+        p = np.clip(np.asarray(pts, dtype=np.float64).reshape(-1, 2), -1e6, 1e6)
+        w = float(z.get("w") or 0) if kind == "line" else 0.0
+        if kind == "line" and not (0 < w < 1e5):
+            raise ValueError("zone w")
+        out.append({"id": zid, "cls": cls, "kind": kind, "pts": p, "w": w})
+    return out
+
+
+def rasterize_zones(zones: list, shape) -> np.ndarray:
+    """Ruožai → ruožų numerių žemėlapis (int32, 0 – ne ruožas). Šaligatviai piešiami pirmi – kelias juos uždengia."""
+    h, w = shape[:2]
+    zmap = np.zeros((h, w), np.int32)
+    for cls in ("sidewalk", "road"):
+        for z in zones:
+            if z["cls"] != cls:
+                continue
+            p = np.round(z["pts"]).astype(np.int32)
+            if z["kind"] == "poly":
+                cv2.fillPoly(zmap, [p], int(z["id"]))
+            else:
+                t = max(1, int(round(z["w"])))
+                cv2.polylines(zmap, [p], False, int(z["id"]), thickness=t, lineType=cv2.LINE_8)
+                for q in p:  # apvalūs galai ir sandūros
+                    cv2.circle(zmap, (int(q[0]), int(q[1])), t // 2, int(z["id"]), -1)
+    return zmap
+
+
+def align_zones(zmap: np.ndarray, road_ids, seen_road: np.ndarray, gsd: float, max_m: float = 4.0,
+                angles=(-2.0, -1.0, 0.0, 1.0, 2.0)):
+    """GPS / krypties paklaidos ištaisymas: ruožų kelias pastumiamas (±max_m) ir pasukamas (±2°) taip, kad geriausiai
+    sutaptų su nuotraukoje matomu keliu (seen_road – SAM 3 ar išmoktos galvutės kelio kaukė). Jei sutapimas
+    nepagerėja aiškiai (pvz. kelias apsnigtas ir nematomas) – paliekama pagal GPS."""
+    h, w = zmap.shape
+    R = np.isin(zmap, list(road_ids)).astype(np.float32)
+    S = (seen_road > 0).astype(np.float32)
+    info = {"status": "gps", "dx_m": 0.0, "dy_m": 0.0, "rot_deg": 0.0, "iou_gps": None, "iou": None}
+    if R.sum() * gsd * gsd < 30 or S.sum() * gsd * gsd < 30:
+        info["status"] = "skipped"
+        return zmap, info
+    k = min(1.0, 400.0 / max(h, w))
+    sw, sh = max(1, int(round(w * k))), max(1, int(round(h * k)))
+    Rs = cv2.resize(R, (sw, sh), interpolation=cv2.INTER_AREA)
+    Ss = cv2.resize(S, (sw, sh), interpolation=cv2.INTER_AREA)
+    m = max(1, int(round(max_m / (gsd / k))))
+    P, Q = sh + m + 1, sw + m + 1
+    G = np.fft.rfft2(Ss, s=(P, Q))
+    ss = Ss.sum()
+    dys, dxs = np.arange(-m, m + 1), np.arange(-m, m + 1)
+    best = None
+    iou0 = None
+    c = ((sw - 1) / 2, (sh - 1) / 2)
+    for ang in angles:
+        M = cv2.getRotationMatrix2D(c, ang, 1.0)
+        Rr = cv2.warpAffine(Rs, M, (sw, sh), flags=cv2.INTER_LINEAR) if ang else Rs
+        C = np.fft.irfft2(np.conj(np.fft.rfft2(Rr, s=(P, Q))) * G, s=(P, Q))   # C[d] = Σ R(x)·S(x + d)
+        inter = C[np.ix_(dys % P, dxs % Q)]
+        iou = inter / np.maximum(Rr.sum() + ss - inter, 1e-6)
+        if ang == 0:
+            iou0 = float(iou[m, m])
+        j = np.unravel_index(int(np.argmax(iou)), iou.shape)
+        if best is None or iou[j] > best[0]:
+            best = (float(iou[j]), ang, int(dys[j[0]]), int(dxs[j[1]]))
+    info["iou_gps"] = round(iou0, 3)
+    iou, ang, dy, dx = best
+    if iou < 0.25 or iou - iou0 < 0.02:
+        info["iou"] = round(iou0, 3)
+        return zmap, info
+    M = cv2.getRotationMatrix2D(((w - 1) / 2, (h - 1) / 2), ang, 1.0)
+    M[0, 2] += dx / k
+    M[1, 2] += dy / k
+    out = cv2.warpAffine(zmap.astype(np.float32), M, (w, h), flags=cv2.INTER_NEAREST, borderValue=0).astype(np.int32)
+    info.update(status="aligned", dx_m=round(dx / k * gsd, 2), dy_m=round(dy / k * gsd, 2), rot_deg=ang, iou=round(iou, 3))
+    return out, info
+
+
+def zone_surfaces(zmap: np.ndarray, zones: list):
+    """Ruožų žemėlapis → (kelio, šaligatvio) kaukės (uint8)."""
+    road_ids = [z["id"] for z in zones if z["cls"] == "road"]
+    walk_ids = [z["id"] for z in zones if z["cls"] == "sidewalk"]
+    return np.isin(zmap, road_ids).astype(np.uint8), np.isin(zmap, walk_ids).astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------- teritorijos juodraštis
+DRAFT_TILE = 1008        # SAM 3 įvesties dydis, px
+DRAFT_OVERLAP = 160      # plytelių persidengimas, px (kraštuose atpažįstama prasčiau – imamas vidurys)
+DRAFT_MIN_M2 = {"road": 25.0, "sidewalk": 4.0}
+DRAFT_EPS_M = 0.3        # kontūro supaprastinimas, m
+DRAFT_HOLE_M2 = 6.0      # mažesnės skylės (automobilis, šulinys) užpildomos
+
+
+def _starts(n: int, tile: int, step: int) -> list:
+    if n <= tile:
+        return [0]
+    return list(range(0, n - tile, step)) + [n - tile]
+
+
+def draft_windows(w: int, h: int, tile: int = DRAFT_TILE, overlap: int = DRAFT_OVERLAP) -> list:
+    """Didelio vaizdo plytelės (x, y, plotis, aukštis) ir kiekvienos „sava“ sritis (x0, y0, x1, y1) – be kraštų
+    persidengimo, kad susiūtose kaukėse neliktų plytelių kraštų klaidų."""
+    out = []
+    xs, ys = _starts(w, tile, tile - overlap), _starts(h, tile, tile - overlap)
+    for y in ys:
+        for x in xs:
+            tw, th = min(tile, w), min(tile, h)
+            own = (x if x == 0 else x + overlap // 2, y if y == 0 else y + overlap // 2,
+                   x + tw if x + tw >= w else x + tw - overlap // 2, y + th if y + th >= h else y + th - overlap // 2)
+            out.append(((x, y, tw, th), own))
+    return out
+
+
+def _bridge(outer, holes) -> list:
+    """Skylės (pvz. žiedo sala) sujungiamos su išoriniu kontūru nulinio pločio „pjūviu“ – lieka vienas žiedas
+    (redaktorius, GeoJSON ir ruožų rastras dirba su paprastais plotais)."""
+    ring = [tuple(map(float, p)) for p in outer]
+    for h in holes:
+        hp = [tuple(map(float, p)) for p in h]
+        R, H = np.array(ring), np.array(hp)
+        d = ((R[:, None, :] - H[None, :, :]) ** 2).sum(-1)
+        i, j = np.unravel_index(int(d.argmin()), d.shape)
+        ring = ring[:i + 1] + hp[j:] + hp[:j + 1] + ring[i:]
+    return ring
+
+
+def mask_polygons(mask: np.ndarray, gsd: float, min_m2: float, eps_m: float = DRAFT_EPS_M,
+                  hole_m2: float = DRAFT_HOLE_M2) -> list:
+    """Kaukė → plotai [[x, y], …] pikseliais (supaprastinti; skylės prijungtos pjūviu)."""
+    cs, hier = cv2.findContours(mask.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if hier is None:
+        return []
+    hier = hier[0]
+    eps = max(1.0, eps_m / gsd)
+    out = []
+    for i, c in enumerate(cs):
+        if hier[i][3] != -1 or cv2.contourArea(c) * gsd * gsd < min_m2:
+            continue
+        outer = cv2.approxPolyDP(c, eps, True)[:, 0]
+        if len(outer) < 3:
+            continue
+        holes, k = [], hier[i][2]
+        while k != -1:
+            if cv2.contourArea(cs[k]) * gsd * gsd >= hole_m2:
+                hh = cv2.approxPolyDP(cs[k], eps, True)[:, 0]
+                if len(hh) >= 3:
+                    holes.append(hh)
+            k = hier[k][0]
+        ring = _bridge(outer, holes)
+        if len(ring) > MAX_PTS:
+            ring = ring[:: -(-len(ring) // MAX_PTS)]
+        out.append([[round(x, 1), round(y, 1)] for x, y in ring])
+    return out
+
+
+def draft_polygons(road: np.ndarray, walk: np.ndarray, gsd: float, exclude: Optional[np.ndarray] = None) -> list:
+    """Teritorijos juodraštis: kelio ir šaligatvio kaukės → plotai pikseliais [{cls, pts}].
+    exclude – jau nubraižyti ruožai (su 0,5 m atsarga): ten nauji nesiūlomi."""
+    road = cv2.morphologyEx(road.astype(np.uint8), cv2.MORPH_CLOSE, _disk(0.8 / gsd))
+    walk = cv2.morphologyEx(walk.astype(np.uint8), cv2.MORPH_CLOSE, _disk(0.4 / gsd)) & (1 - road)
+    if exclude is not None and exclude.any():
+        ex = 1 - cv2.dilate((exclude > 0).astype(np.uint8), _disk(0.5 / gsd))
+        road, walk = road & ex, walk & ex
+    feats = []
+    for cls, m in (("road", road), ("sidewalk", walk)):
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, _disk(0.3 / gsd))
+        feats += [{"cls": cls, "pts": p} for p in mask_polygons(m, gsd, DRAFT_MIN_M2[cls])]
+    return feats
+
+
 def vehicle_size_ok(box, gsd: float) -> bool:
     """Ar dėžutė realaus transporto priemonės dydžio (iki autobuso / vilkiko ~20 m). Klaidingos didelės dėžutės
     (pvz. žiedo sala) kitaip „išpjautų“ kelią."""
@@ -223,9 +407,10 @@ def vehicle_size_ok(box, gsd: float) -> bool:
 
 
 def analyze(img: np.ndarray, gsd: float, masks: Optional[dict], vehicles: Optional[list] = None,
-            surf: Optional[tuple] = None, source: str = "sam3") -> dict:
+            surf: Optional[tuple] = None, source: str = "sam3", zmap: Optional[np.ndarray] = None) -> dict:
     """img – RGB; gsd – m/px šio vaizdo; masks – SAM 3 kaukės (PROMPTS); vehicles – automobilių dėžutės [x1, y1, x2, y2];
-    surf – jau nustatytos (kelio, šaligatvio) kaukės (išmokta galvutė) vietoj masks."""
+    surf – jau nustatytos (kelio, šaligatvio) kaukės (išmokta galvutė, teritorija) vietoj masks;
+    zmap – teritorijos ruožų žemėlapis: tada grąžinamas ir kiekvieno ruožo plotas bei sniego plotas."""
     h, w = img.shape[:2]
     road, walk = surf if surf is not None else surfaces(masks, gsd, (h, w))
     veh = np.zeros((h, w), np.uint8)
@@ -259,4 +444,16 @@ def analyze(img: np.ndarray, gsd: float, masks: Optional[dict], vehicles: Option
         "source": source, "vehicles": len(vehicles or []),
         "road_mask": _png_b64(road), "walk_mask": _png_b64(walk),
         "snow_mask": _png_b64(snow), "marks_mask": _png_b64(marks),
+        **({"zones": zone_stats(zmap, snow, veh, gsd)} if zmap is not None else {}),
     }
+
+
+def zone_stats(zmap: np.ndarray, snow: np.ndarray, veh: np.ndarray, gsd: float) -> list:
+    """Kiekvieno ruožo matomas plotas ir sniego plotas (m²) šioje nuotraukoje (be automobilių)."""
+    z = np.where(veh > 0, 0, zmap).ravel()
+    n = int(z.max()) + 1 if z.size else 1
+    area = np.bincount(z, minlength=n)
+    sn = np.bincount(z[snow.ravel() > 0], minlength=n)
+    m2 = gsd * gsd
+    return [{"id": int(i), "area_m2": round(float(area[i]) * m2, 2), "snow_m2": round(float(sn[i]) * m2, 2)}
+            for i in np.flatnonzero(area) if i > 0]
