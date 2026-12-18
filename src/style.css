@@ -1123,6 +1123,22 @@ body.portal .portal-card { display: block; }
 .sn-brush { display: flex; align-items: center; gap: 8px; }
 .sn-brush input { flex: 1; }
 .sn-canvas-wrap canvas.sn-painting { cursor: crosshair; touch-action: none; }
+.sn-terr { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 10px; }
+.sn-terr label { display: flex; flex-direction: column; gap: 4px; }
+.sn-terr select, .sn-bg select { width: 100%; }
+.sn-terr .pane-actions, .sn-terr-edit .pane-actions { margin: 0; }
+.sn-mode { margin-bottom: 0; }
+.sn-terr-edit { gap: 8px; }
+.sn-terr-edit h3 { margin: 0; }
+.sn-terr-name { width: 100%; }
+.sn-tools-4 { display: grid; grid-template-columns: 1fr 1fr; }
+.sn-hint { margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--surface-0); }
+.sn-sel, .sn-bg { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 10px; }
+.sn-sel .seg { margin: 0; }
+.sn-sel .seg i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+.sn-sel p, .sn-bg p, .sn-terr-edit > p { margin: 0; }
+.sn-danger { color: #e74c3c; align-self: flex-start; }
+.sn-zone { padding: 10px 12px; }
 @media (max-width: 820px) {
   .sn-dlg-body { grid-template-columns: 1fr; }
   .sn-legend { top: auto; bottom: 44px; }

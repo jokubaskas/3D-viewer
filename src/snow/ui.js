@@ -8,7 +8,10 @@ import { PlanMap } from '../plan/map.js';
 import { LKS94 } from '../geo/tm.js';
 import { readAllMeta } from '../odm/exif.js';
 import { fileUrl } from '../portal/api.js';
+import { openOrtho } from '../ortho/raster.js';
 import { photoProblem, gsdOf, headingOf, pixelToLatLon, footprint, VERDICT, TILE_COLOR, toCsv, toGeoJson } from './geo.js';
+import { CLASSES, STATE_COLOR, normalizeTerritory, zonesForPhoto, aggregate, drawTerritory, hitTest, featureSize, territoryCsv, territoryGeoJson } from './territory.js';
+import { createTerritoryEditor } from './territory-ui.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const nf = (v, d = 0) => new Intl.NumberFormat(locale(), { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);
@@ -89,6 +92,15 @@ export function createSnowUI(app) {
   let run = null; // {total, done, stop}
   let streetMsg = '';
   let streetTimer = 0;
+  // Teritorijos žemėlapis: kur gatvės ir šaligatviai (nubraižyta vieną kartą) – tada sniegas vertinamas tik juose
+  let terr = null; // aktyvi teritorija (GeoJSON, territory.js)
+  let terrItem = null; // jos portalo įrašas
+  let terrList = null; // portalo teritorijos (administratoriui)
+  let zoneStates = null; // aggregate() – ruožų rezultatai
+  let listMode = 'photos'; // 'photos' | 'zones'
+  let selZone = null;
+  let ortho = null; // fono ortofoto (OrthoRaster)
+  let showImgs = false; // drono nuotraukos žemėlapyje
 
   const page = document.createElement('section');
   page.className = 'odm-page snow-page';
@@ -117,7 +129,9 @@ export function createSnowUI(app) {
   // ---------------------------------------------------------------- žemėlapis
   const visible = () => photos.filter((p) => filter === 'all' || verdictOf(p) === filter);
   const map = new PlanMap($('#sn-map'), {
+    onChange: () => editor?.onMapChange(),
     onClick: (ll, [x, y]) => {
+      if (editor?.active) return editor.onMapClick(ll, [x, y]);
       let best = null, bd = 16 * 16;
       for (const p of visible()) {
         if (p.lat == null) continue;
@@ -125,10 +139,23 @@ export function createSnowUI(app) {
         const d = (sx - x) ** 2 + (sy - y) ** 2;
         if (d < bd) (bd = d), (best = p);
       }
+      const z = !best && zoneStates && hitTest(terr, map, x, y);
+      if (z) {
+        listMode = 'zones';
+        selZone = z.id;
+        render();
+        side.querySelector(`[data-zone="${z.id}"]`)?.scrollIntoView({ block: 'nearest' });
+        return;
+      }
       if (!best) best = visible().find((p) => p.foot && inside(p.foot.map((q) => map.toScreen(q)), x, y));
       if (best) showDetail(best);
     },
     overlay: (g) => {
+      if (ortho) ortho.draw(g, map, 1);
+      if (showImgs && map.zoom >= 15) drawPhotos(g);
+      if (editor?.active) drawTerritory(g, map, editor.terr, { selected: editor.selected });
+      else if (terr) drawTerritory(g, map, terr, { states: zoneStates, selected: selZone });
+      if (editor?.active) return;
       const zoomed = map.zoom >= 16;
       for (const p of visible()) {
         if (p.lat == null) continue;
@@ -156,6 +183,101 @@ export function createSnowUI(app) {
     },
   });
   map.editable = false;
+
+  /** Drono nuotraukos žemėlapyje (pagal GPS, aukštį ir kryptį) – teritorijai brėžti ir padėčiai patikrinti. */
+  function drawPhotos(g) {
+    for (const p of photos) {
+      if (!p.foot || !p.url) continue;
+      if (!p._img) {
+        p._img = new Image();
+        p._img.crossOrigin = 'use-credentials';
+        p._img.onload = () => map.redraw();
+        p._img.src = p.url;
+      }
+      const im = p._img;
+      if (!im.complete || !im.naturalWidth) continue;
+      const [P0, P1, , P3] = p.foot.map((q) => map.toScreen(q));
+      if (Math.max(P0[0], P1[0], P3[0]) < -2000 || Math.min(P0[0], P1[0], P3[0]) > map.W + 2000) continue;
+      const W = im.naturalWidth, H = im.naturalHeight;
+      g.save();
+      g.globalAlpha = 0.85;
+      g.transform((P1[0] - P0[0]) / W, (P1[1] - P0[1]) / W, (P3[0] - P0[0]) / H, (P3[1] - P0[1]) / H, P0[0], P0[1]);
+      g.drawImage(im, 0, 0);
+      g.restore();
+    }
+  }
+
+  // ---------------------------------------------------------------- teritorija
+  const editor = createTerritoryEditor({
+    map,
+    side,
+    app,
+    redraw: () => map.redraw(),
+    photosOnMap: () => showImgs,
+    setPhotosOnMap: (on) => ((showImgs = on), map.redraw()),
+    listOrthos: () => (app.orthos ? app.orthos.list() : Promise.resolve([])),
+    openOrthoFile: (f) => setOrtho(f, f.name),
+    openOrthoItem: (it) => app.orthos.open(it).then((src) => setOrtho(src, it.title)),
+    onExit: (r) => {
+      if (r?.deleted && terrItem?.id === r.deleted) setTerritory(null, null);
+      else if (r?.terr) setTerritory(r.terr, r.item);
+      terrList = null;
+      render();
+      loadTerritories();
+    },
+  });
+  async function setOrtho(src, name) {
+    app.loading(true, t('Skaitomas ortofoto…'), null);
+    try {
+      ortho?.dispose?.();
+      ortho = await openOrtho(src, name);
+      ortho.onTile = () => map.redraw();
+      map.fit(ortho.outline);
+    } catch (e) {
+      app.toast(t('Nepavyko atidaryti ortofoto: {e}', { e: e.message }), 'error', 9000);
+    } finally {
+      app.loading(false);
+    }
+  }
+  function setTerritory(tr, item) {
+    terr = tr;
+    terrItem = item;
+    selZone = null;
+    updateZones();
+  }
+  function updateZones() {
+    zoneStates = terr && photos.some((p) => p.result?.zones) ? aggregate(terr, photos) : null;
+    if (!zoneStates) listMode = 'photos';
+  }
+  async function loadTerritories() {
+    if (!app.territories || viewer) return;
+    try {
+      terrList = await app.territories.list();
+    } catch {
+      terrList = [];
+    }
+    if (!page.hidden && !editor.active) render();
+  }
+  async function chooseTerritory(id) {
+    if (!id) {
+      setTerritory(null, null);
+      return render();
+    }
+    const it = terrList?.find((x) => x.id === +id);
+    if (!it) return;
+    app.loading(true, t('Įkeliama teritorija…'), null);
+    try {
+      setTerritory(normalizeTerritory(await app.territories.load(it), it.title), it);
+      const pts = terr.features.flatMap((f) => (f.geometry.type === 'Polygon' ? f.geometry.coordinates[0] : f.geometry.coordinates));
+      if (pts.length && !photos.length) map.fit(pts);
+    } catch (e) {
+      app.toast(t('Teritorijos įkelti nepavyko: {e}', { e: e.message }), 'error', 9000);
+    } finally {
+      app.loading(false);
+    }
+    render();
+    if (photos.some((p) => p.result) && !run) app.toast(t('Teritorija pasirinkta. Pritaikykite nuotraukoms mygtuku „Perskaičiuoti visas“.'), 'info', 7000);
+  }
   function inside(P, x, y) {
     let r = false;
     for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
@@ -175,7 +297,41 @@ export function createSnowUI(app) {
     for (const p of photos) c[verdictOf(p)]++;
     return c;
   }
+  function terrHtml() {
+    if (viewer) return terr ? `<p class="small muted">${esc(t('Teritorija: {n}', { n: terr.name || '—' }))}</p>` : '';
+    const opts = (terrList || []).map((x) => `<option value="${x.id}" ${terrItem?.id === x.id ? 'selected' : ''}>${esc(x.title)}</option>`).join('');
+    const local = terr && !terrItem ? `<option value="local" selected>${esc(terr.name || t('Ši teritorija'))}</option>` : '';
+    return `<div class="sn-terr">
+        <label class="small">${esc(t('Teritorijos žemėlapis'))}
+          <select data-terr ${run ? 'disabled' : ''}><option value="">${esc(t('— nėra: AI atpažįsta iš nuotraukos —'))}</option>${local}${opts}</select></label>
+        <div class="pane-actions">
+          <button class="btn btn-outline btn-sm" data-sa="terr-edit" ${run ? 'disabled' : ''}>${icon('edit')}${esc(t(terr ? 'Redaguoti' : 'Nubraižyti naują'))}</button>
+          ${terr ? `<button class="btn btn-ghost btn-sm" data-sa="terr-new" ${run ? 'disabled' : ''}>${esc(t('Nauja'))}</button>` : ''}
+        </div>
+      </div>`;
+  }
+  function zonesHtml() {
+    const rank = { bad: 0, partial: 1, ok: 2 };
+    const list = terr.features
+      .filter((f) => zoneStates.has(f.id))
+      .sort((a, b) => rank[zoneStates.get(a.id).state] - rank[zoneStates.get(b.id).state] || a.id - b.id);
+    const missing = terr.features.length - list.length;
+    return `${list
+      .map((f) => {
+        const st = zoneStates.get(f.id);
+        const size = featureSize(f);
+        const name = f.properties.name || `${t(CLASSES[f.properties.cls].label)} #${f.id}`;
+        return `<button class="or-card sn-card sn-zone${f.id === selZone ? ' sel' : ''}" data-zone="${f.id}" style="--c:${STATE_COLOR[st.state]}">
+          <span class="sn-card-body">
+            <span class="or-card-top"><b class="sn-badge">${esc(t(VERDICT[st.state]?.label || 'Per mažai matyta'))}</b><span class="muted small">${esc(t(CLASSES[f.properties.cls].label))}</span></span>
+            <span class="or-card-title">${esc(name)}</span>
+            <span class="small">${esc(t('Nuvalyta'))}: <b>${st.state === 'none' ? '—' : `${nf(st.cleared, 1)} %`}</b> · ${esc(f.geometry.type === 'LineString' ? `${nf(size)} m` : `${nf(size)} m²`)} · ${esc(t('nuotraukų: {n}', { n: st.photos }))}</span>
+          </span></button>`;
+      })
+      .join('')}${missing ? `<p class="small muted">${esc(t('Nenufotografuota ruožų: {n} (pilki žemėlapyje).', { n: missing }))}</p>` : ''}`;
+  }
   function render() {
+    if (editor.active) return map.redraw();
     const c = counts();
     const done = photos.length && !run;
     const list = visible();
@@ -186,10 +342,13 @@ export function createSnowUI(app) {
         ${run ? `<div class="sn-run"><div class="small">${esc(t('Analizuojama {d} / {n}…', { d: run.done, n: run.total }))}</div><progress max="${run.total}" value="${run.done}"></progress><button class="btn btn-outline btn-sm" data-sa="stop">${icon('stop')}${esc(t('Stabdyti'))}</button></div>` : ''}
         ${photos.length ? `<div class="sn-sum">${['bad', 'partial', 'ok', 'none'].map((k) => `<span style="--c:${VERDICT[k].color}"><b>${c[k]}</b>${esc(t(VERDICT[k].label))}</span>`).join('')}${c.error ? `<span style="--c:#8a9399"><b>${c.error}</b>${esc(t('Netinka'))}</span>` : ''}</div>` : ''}
         ${streetMsg ? `<p class="small muted">${esc(streetMsg)}</p>` : ''}
-        ${photos.length ? `<div class="or-filter seg">${FILTERS.map((f) => `<button data-filter="${f.id}" class="${f.id === filter ? 'active' : ''}">${esc(t(f.label))}<span class="or-n">${c[f.id]}</span></button>`).join('')}</div>` : ''}
+        ${app.territories || terr ? terrHtml() : ''}
+        ${zoneStates ? `<div class="seg sn-mode">${['photos', 'zones'].map((m) => `<button data-mode="${m}" class="${listMode === m ? 'active' : ''}">${esc(t(m === 'photos' ? 'Nuotraukos' : 'Ruožai'))}</button>`).join('')}</div>` : ''}
+        ${photos.length && listMode === 'photos' ? `<div class="or-filter seg">${FILTERS.map((f) => `<button data-filter="${f.id}" class="${f.id === filter ? 'active' : ''}">${esc(t(f.label))}<span class="or-n">${c[f.id]}</span></button>`).join('')}</div>` : ''}
         ${done ? `<div class="pane-actions">
             <button class="btn btn-outline btn-sm" data-sa="csv">${icon('table')}CSV</button>
             <button class="btn btn-outline btn-sm" data-sa="geojson">${icon('map')}GeoJSON</button>
+            ${zoneStates ? `<button class="btn btn-outline btn-sm" data-sa="zcsv">${icon('table')}${esc(t('Ruožai CSV'))}</button><button class="btn btn-outline btn-sm" data-sa="zgeojson">${icon('map')}${esc(t('Ruožai GeoJSON'))}</button>` : ''}
             ${!viewer && app.publish ? `<button class="btn btn-outline btn-sm" data-sa="publish">${icon('send')}${esc(t('Įkelti klientui'))}</button>` : ''}
             ${!viewer ? `<button class="btn btn-outline btn-sm" data-sa="reanalyze">${icon('refresh')}${esc(t('Perskaičiuoti visas'))}</button>` : ''}
             ${!viewer && photos.some((p) => p.retry) ? `<button class="btn btn-outline btn-sm" data-sa="retry">${icon('refresh')}${esc(t('Pakartoti nepavykusias'))}</button>` : ''}
@@ -199,7 +358,7 @@ export function createSnowUI(app) {
           <p>${esc(t('Kaip fotografuoti: kamera statmenai žemyn (−90°), 30–60 m aukštis, nuotraukos su GPS (DJI JPG). Kiekviena nuotrauka vertinama atskirai.'))}</p>
           <p>${esc(t('Kelias ir šaligatviai atpažįstami pačioje nuotraukoje (AI modelis SAM 3 – nereikia, kad jie būtų žemėlapiuose). Juose skaičiuojamas sniego plotas (automobiliai neįskaičiuojami) ir tikrinama, ar matomas ženklinimas.'))}</p>
           <p>${esc(t('Spalvos: žalia – nuvalyta, oranžinė – iš dalies, raudona – nenuvalyta.'))}</p></div>`}
-      <div class="or-list">${list.map(card).join('')}</div>`;
+      <div class="or-list">${listMode === 'zones' && zoneStates ? zonesHtml() : list.map(card).join('')}</div>`;
     map.redraw();
   }
   function card(p) {
@@ -221,6 +380,15 @@ export function createSnowUI(app) {
   side.addEventListener('click', async (e) => {
     const f = e.target.closest('[data-filter]');
     if (f) return (filter = f.dataset.filter), render();
+    const md = e.target.closest('[data-mode]');
+    if (md) return (listMode = md.dataset.mode), render();
+    const zb = e.target.closest('[data-zone]');
+    if (zb) {
+      selZone = +zb.dataset.zone;
+      const zf = terr.features.find((x) => x.id === selZone);
+      if (zf) map.fit(zf.geometry.type === 'Polygon' ? zf.geometry.coordinates[0] : zf.geometry.coordinates);
+      return render();
+    }
     const c = e.target.closest('[data-photo]');
     if (c) {
       const p = photos.find((x) => x.id === +c.dataset.photo);
@@ -237,7 +405,14 @@ export function createSnowUI(app) {
     else if (a === 'geojson') download(new Blob([JSON.stringify(toGeoJson(photos), null, 1)], { type: 'application/geo+json' }), `${fname()}.geojson`);
     else if (a === 'publish') publish();
     else if (a === 'retry') analyzeAll(photos.filter((p) => p.retry));
-    else if (a === 'reanalyze') analyzeAll(photos.filter((p) => p.blob || p.file));
+    else if (a === 'reanalyze') analyzeAll(photos.filter((p) => (p.blob || p.file) && !photoProblem(p.meta)));
+    else if (a === 'zcsv') download(new Blob(['\ufeff' + territoryCsv(terr, zoneStates)], { type: 'text/csv' }), `${fname()}_ruozai.csv`);
+    else if (a === 'zgeojson') download(new Blob([JSON.stringify(territoryGeoJson(terr, zoneStates), null, 1)], { type: 'application/geo+json' }), `${fname()}_ruozai.geojson`);
+    else if (a === 'terr-edit') editor.start(terr, terrItem);
+    else if (a === 'terr-new') editor.start(null, null);
+  });
+  side.addEventListener('change', (e) => {
+    if (e.target.matches('[data-terr]') && e.target.value !== 'local') chooseTerritory(e.target.value);
   });
   $('#sn-file').addEventListener('change', (e) => {
     const files = [...e.target.files].filter((f) => /\.jpe?g$/i.test(f.name) || f.type === 'image/jpeg');
@@ -304,7 +479,8 @@ export function createSnowUI(app) {
     try {
       ai = await app.ai();
       // Kelias ir šaligatviai atpažįstami iš nuotraukos (SAM 3) – pirmą kartą serveris atsisiunčia modelį
-      const st = await ai.snowStatus();
+      // (su teritorijos žemėlapiu modelis nebūtinas – tik padėties patikslinimui)
+      const st = terr ? { ready: true } : await ai.snowStatus();
       if (!st.ready) {
         streetMsg = st.status === 'error' ? t('Kelių atpažinimo modelio paruošti nepavyko: {e}', { e: st.message || '' }) : t('Serveris ruošia kelių atpažinimo AI modelį (pirmą kartą atsisiunčiama ~3,4 GB): {m}. Analizė prasidės automatiškai.', { m: st.message || '' });
         render();
@@ -333,7 +509,7 @@ export function createSnowUI(app) {
             p.foot = footprint(p.meta, p.W, p.H);
             [p.lat, p.lon] = pixelToLatLon(p.meta, p.W, p.H, p.W / 2, p.H / 2);
           }
-          p.result = await ai.snow(p.blob, p.gsd, { lat: p.lat, lon: p.lon });
+          p.result = await ai.snow(p.blob, p.gsd, { lat: p.lat, lon: p.lon, zones: terr ? zonesForPhoto(terr, p.meta, p.W, p.H) : null });
           p.street = p.result.street || '';
           p.error = null;
         } catch (e) {
@@ -341,14 +517,25 @@ export function createSnowUI(app) {
           p.retry = true;
         }
         me.done++;
-        if (performance.now() - lastRender > 400) (lastRender = performance.now()), render();
+        if (performance.now() - lastRender > 400) (lastRender = performance.now()), updateZones(), render();
       }
     };
     await Promise.all([worker(), worker()]); // 2 lygiagrečiai: kol viena analizuojama, kita mažinama / siunčiama
     if (run === me) run = null;
+    updateZones();
+    if (terr && zoneStates) listMode = 'zones'; // su teritorija rezultatas – ruožų sąrašas
     render();
     const failed = list.filter((p) => p.retry).length;
     if (failed) app.toast(t('Nepavyko išanalizuoti {n} nuotraukų – galite pakartoti.', { n: failed }), 'error', 9000);
+  }
+
+  function alignText(r) {
+    const a = r.align || {};
+    const base = t('Gatvės ir šaligatviai – iš teritorijos žemėlapio. Automobilių neįskaičiuota: {v}.', { v: r.vehicles ?? 0 });
+    if (a.status === 'aligned') return `${base} ${t('Padėtis patikslinta pagal kelią nuotraukoje: {m} m, {r}° (sutapimas {a} → {b} %).', { m: nf(Math.hypot(a.dx_m, a.dy_m), 1), r: a.rot_deg, a: Math.round(a.iou_gps * 100), b: Math.round(a.iou * 100) })}`;
+    if (a.status === 'gps') return `${base} ${t('Padėtis – pagal GPS (patikslinti nereikėjo arba kelias nuotraukoje nepakankamai matomas).')}`;
+    if (a.status === 'no_model') return `${base} ${t('Padėtis – pagal GPS (AI modelis dar ruošiamas).')}`;
+    return `${base} ${t('Padėtis – pagal GPS.')}`;
   }
 
   // ---------------------------------------------------------------- detalus vaizdas
@@ -356,7 +543,7 @@ export function createSnowUI(app) {
     selected = p;
     map.redraw();
     const s = p.result?.summary;
-    const teach = !viewer && !!p.blob && !!p.result && !run;
+    const teach = !viewer && !!p.blob && !!p.result && !run && p.result.source !== 'territory';
     const d = document.createElement('dialog');
     d.className = 'dialog sn-dialog';
     const v = verdictOf(p);
@@ -375,7 +562,7 @@ export function createSnowUI(app) {
             ${['road', 'sidewalk'].map((g) => `<tr><td>${esc(t(g === 'road' ? 'Kelias' : 'Šaligatvis'))}</td>${s[g]?.cleared_pct != null ? `<td>${s[g].area_m2 != null ? `${nf(s[g].area_m2)} m²` : '—'}</td><td>${s[g].snow_m2 != null ? `${nf(s[g].snow_m2)} m²` : '—'}</td><td><b>${nf(s[g].cleared_pct)} %</b></td>` : `<td colspan="3" class="muted">${esc(t('nerasta'))}</td>`}</tr>`).join('')}
           </table>
           <p>${esc(t('Ženklinimas matomas'))}: <b>${s.markings?.road_clear_tiles ? esc(t('{a} iš {b} nuvalytų kelio langelių', { a: s.markings.with_markings, b: s.markings.road_clear_tiles })) : '—'}</b></p>` : ''}
-          ${p.result ? `<p class="muted">${esc(p.result.source === 'learned' ? t('Kelias ir šaligatviai atpažinti pagal jūsų pažymėjimus (išmokta iš {n} nuotraukų). Automobilių neįskaičiuota: {v}.', { n: p.result.learned_images ?? '?', v: p.result.vehicles ?? 0 }) : t('Kelias ir šaligatviai atpažinti iš nuotraukos (SAM 3). Automobilių neįskaičiuota: {v}.', { v: p.result.vehicles ?? 0 }))}</p>` : ''}
+          ${p.result?.source === 'territory' ? `<p class="muted">${esc(alignText(p.result))}</p>` : p.result ? `<p class="muted">${esc(p.result.source === 'learned' ? t('Kelias ir šaligatviai atpažinti pagal jūsų pažymėjimus (išmokta iš {n} nuotraukų). Automobilių neįskaičiuota: {v}.', { n: p.result.learned_images ?? '?', v: p.result.vehicles ?? 0 }) : t('Kelias ir šaligatviai atpažinti iš nuotraukos (SAM 3). Automobilių neįskaičiuota: {v}.', { v: p.result.vehicles ?? 0 }))}</p>` : ''}
           <div class="sn-layers">
             ${p.result?.road_mask ? `<label class="check"><input type="checkbox" data-l="road" checked /> <i style="background:#ffc800"></i>${esc(t('Kelias'))}</label>
             <label class="check"><input type="checkbox" data-l="walk" checked /> <i style="background:#00c8ff"></i>${esc(t('Šaligatvis'))}</label>` : ''}
@@ -632,8 +819,9 @@ export function createSnowUI(app) {
   // ---------------------------------------------------------------- portalas
   function serialize() {
     return {
-      version: 1,
+      version: 2,
       created: new Date().toISOString(),
+      territory: terr || null,
       photos: photos.map((p, k) => ({
         name: p.name,
         file: p.blob ? `photo_${String(k + 1).padStart(4, '0')}.jpg` : null,
@@ -659,6 +847,7 @@ export function createSnowUI(app) {
 
   /** Patikra iš portalo (klientui ar administratoriui) – tik peržiūra. */
   async function openItem(item) {
+    if (editor.active) editor.start(null, null), map.clear();
     reset();
     viewer = true;
     title = item.title;
@@ -676,6 +865,8 @@ export function createSnowUI(app) {
         id: k + 1,
         url: q.file && byName.get(q.file) ? fileUrl(item, byName.get(q.file)) : '',
       }));
+      setTerritory(data.territory ? normalizeTerritory(data.territory) : null, null);
+      if (zoneStates) listMode = 'zones';
     } catch (e) {
       app.toast(t('Patikros atidaryti nepavyko: {e}', { e: e.message }), 'error', 9000);
     } finally {
@@ -696,9 +887,10 @@ export function createSnowUI(app) {
   }
   /** Nauja analizė (administratorius). */
   function openNew() {
-    if (viewer) reset();
+    if (viewer) reset(), setTerritory(null, null);
     viewer = false;
     open();
+    if (terrList == null) loadTerritories();
     if (photos.length) fitAll();
     // Laukė gatvių duomenų, kol puslapis buvo uždarytas – tęsiame
     const pending = photos.filter((p) => !p.result && !p.error);

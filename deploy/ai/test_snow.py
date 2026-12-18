@@ -213,3 +213,53 @@ def test_learned_head_from_strokes(tmp_path, monkeypatch):
     snowlearn.train(epochs=20)
     snowlearn.reset()
     assert snowlearn.info() is None and snowlearn.scribble(sha) is None
+
+
+# ---------------------------------------------------------------- teritorijos žemėlapis
+def _zones():
+    return [
+        {"id": 1, "cls": "road", "kind": "line", "pts": [[300, -50], [300, 450]], "w": 140},        # 7 m kelias (x 230–370)
+        {"id": 2, "cls": "sidewalk", "kind": "line", "pts": [[390, -50], [390, 450]], "w": 40},     # 2 m šaligatvis
+        {"id": 3, "cls": "sidewalk", "kind": "poly", "pts": [[190, 0], [230, 0], [230, 400], [190, 400]]},
+    ]
+
+
+def test_parse_zones_validation():
+    z = snow.parse_zones(_zones())
+    assert len(z) == 3 and z[0]["w"] == 140
+    for bad in ([{"id": 0, "cls": "road", "kind": "line", "pts": [[0, 0], [1, 1]], "w": 5}],
+                [{"id": 1, "cls": "grass", "kind": "line", "pts": [[0, 0], [1, 1]], "w": 5}],
+                [{"id": 1, "cls": "road", "kind": "poly", "pts": [[0, 0], [1, 1]]}],
+                [{"id": 1, "cls": "road", "kind": "line", "pts": [[0, 0], [1, 1]], "w": 0}],
+                {"id": 1}):
+        with pytest.raises((ValueError, KeyError, TypeError)):
+            snow.parse_zones(bad)
+
+
+def test_zones_raster_and_stats():
+    zl = snow.parse_zones(_zones())
+    zmap = snow.rasterize_zones(zl, (H, W))
+    assert (zmap[:, 240:360] == 1).all() and (zmap[:, 375:405] == 2).all() and (zmap[:, 195:228] == 3).all()
+    assert not zmap[:, :180].any()
+    img, cars = scene()
+    road, walk = snow.zone_surfaces(zmap, zl)
+    r = snow.analyze(img, GSD, None, cars, surf=(road, walk), source="territory", zmap=zmap)
+    z = {x["id"]: x for x in r["zones"]}
+    assert z[1]["area_m2"] > 120 and z[1]["snow_m2"] < 0.03 * z[1]["area_m2"]   # kelias nuvalytas (automobilis išimtas)
+    assert z[3]["snow_m2"] > 0.8 * z[3]["area_m2"]                              # kairysis šaligatvis apsnigtas
+    assert z[2]["snow_m2"] < 0.1 * z[2]["area_m2"]                              # dešinysis nuvalytas
+    assert r["summary"]["verdict"] == "bad"
+
+
+def test_align_zones_fixes_gps_shift():
+    zl = snow.parse_zones(_zones())
+    truth = snow.rasterize_zones(zl, (H, W))
+    seen = np.isin(truth, [1]).astype(np.uint8)                   # nuotraukoje matomas kelias
+    shifted = snow.parse_zones([{**z, "pts": [[x + 50, y - 20] for x, y in z["pts"]]} for z in _zones()])  # GPS: 2,5 m / 1 m
+    zmap = snow.rasterize_zones(shifted, (H, W))
+    out, info = snow.align_zones(zmap, [1], seen, GSD)
+    assert info["status"] == "aligned" and abs(info["dx_m"] + 2.5) < 0.3 and info["iou"] > 0.9 > info["iou_gps"]
+    assert (out[:, 245:355] == 1).mean() > 0.95
+    # kelias nematomas (apsnigtas) – paliekama pagal GPS
+    out2, info2 = snow.align_zones(zmap, [1], np.zeros_like(seen), GSD)
+    assert info2["status"] == "skipped" and (out2 == zmap).all()

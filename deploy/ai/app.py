@@ -781,34 +781,70 @@ async def snow(
     gsd: float = Form(...),
     lat: Optional[float] = Form(None),
     lon: Optional[float] = Form(None),
+    zones: Optional[str] = Form(None),
+    align: bool = Form(True),
 ):
-    """Drono nuotrauka (statmenai žemyn) → kelias ir šaligatvis (iš pačios nuotraukos: SAM 3 pagal aprašymus arba,
-    jei administratorius jau žymėjo, pagal išmoktą galvutę – snowlearn.py), sniego ir ženklinimo
-    kaukės, nuvalytas plotas (%), ~5 m langeliai ir išvada; gatvės pavadinimas (OSM serveryje), jei duotos koordinatės.
-    gsd – m/px šio vaizdo. Kol modelis ruošiamas – 409."""
+    """Drono nuotrauka (statmenai žemyn) → kelias ir šaligatvis, sniego ir ženklinimo kaukės, nuvalytas plotas (%),
+    ~5 m langeliai ir išvada; gatvės pavadinimas (OSM serveryje), jei duotos koordinatės. gsd – m/px šio vaizdo.
+
+    Kelias ir šaligatvis:
+      * zones (JSON) – teritorijos žemėlapio ruožai nuotraukos pikseliais (snow.parse_zones): sniegas vertinamas tik
+        juose, grąžinami ir kiekvieno ruožo plotai; align – ruožai patikslinami pagal nuotraukoje matomą kelią
+        (GPS / krypties paklaida, ±4 m, ±2°). AI modelis tam nebūtinas – kol jis ruošiamas, padėtis pagal GPS;
+      * kitaip – iš pačios nuotraukos: SAM 3 pagal aprašymus arba, jei administratorius jau žymėjo, išmokta galvutė
+        (snowlearn.py). Kol modelis ruošiamas – 409."""
     import sam3seg
     import snow as sn
     import streets as st
 
     if not (0.003 <= gsd <= 0.5):
         raise HTTPException(400, "Netinkamas GSD – patikrinkite skrydžio aukštį ir židinio nuotolį")
+    zl = None
+    if zones:
+        try:
+            zl = sn.parse_zones(json.loads(zones))
+        except (ValueError, KeyError, TypeError) as e:
+            raise HTTPException(400, f"Netinkami teritorijos ruožai: {e}") from e
     state = sam3seg.ensure()
-    if state["status"] != "ready":
+    if zl is None and state["status"] != "ready":
         raise HTTPException(409, state["message"] or "Ruošiamas AI modelis")
     img = read_image(await image.read())
+
+    def seen_road(vis):
+        """Nuotraukoje matomas kelias (padėčiai patikslinti): išmokta galvutė arba SAM 3 „road“."""
+        import snowlearn
+
+        probs = snowlearn.predict(sam3seg.pixel_features(vis[0]))
+        if probs is not None:
+            return sn.surfaces_learned(probs, gsd, img.shape)[0]
+        m = np.zeros(img.shape[:2], np.uint8)
+        for mk, _ in sam3seg.segment(img, ["road"], vis=vis)["road"]:
+            m |= mk.astype(np.uint8)
+        return m
 
     def run():
         import snowlearn
 
-        vis = sam3seg.vision(img)
-        probs = snowlearn.predict(sam3seg.pixel_features(vis[0]))
-        if probs is not None:  # apmokyta pagal administratoriaus pažymėjimus
-            surf = sn.surfaces_learned(probs, gsd, img.shape)
-            res = sn.analyze(img, gsd, None, _vehicle_boxes(img), surf=surf, source="learned")
-            res["learned_images"] = (snowlearn.info() or {}).get("images")
+        if zl is not None:
+            zmap = sn.rasterize_zones(zl, img.shape)
+            info = {"status": "off"}
+            if align and zmap.any():
+                if sam3seg.ensure()["status"] == "ready":
+                    zmap, info = sn.align_zones(zmap, [z["id"] for z in zl if z["cls"] == "road"], seen_road(sam3seg.vision(img)), gsd)
+                else:
+                    info = {"status": "no_model"}
+            res = sn.analyze(img, gsd, None, _vehicle_boxes(img), surf=sn.zone_surfaces(zmap, zl), source="territory", zmap=zmap)
+            res["align"] = info
         else:
-            masks = sam3seg.segment(img, sn.PROMPTS, vis=vis)
-            res = sn.analyze(img, gsd, masks, _vehicle_boxes(img))
+            vis = sam3seg.vision(img)
+            probs = snowlearn.predict(sam3seg.pixel_features(vis[0]))
+            if probs is not None:  # apmokyta pagal administratoriaus pažymėjimus
+                surf = sn.surfaces_learned(probs, gsd, img.shape)
+                res = sn.analyze(img, gsd, None, _vehicle_boxes(img), surf=surf, source="learned")
+                res["learned_images"] = (snowlearn.info() or {}).get("images")
+            else:
+                masks = sam3seg.segment(img, sn.PROMPTS, vis=vis)
+                res = sn.analyze(img, gsd, masks, _vehicle_boxes(img))
         st.ensure()
         idx = st.index()
         res["street"] = idx.nearest(lat, lon)["street"] if idx is not None and lat is not None and lon is not None else None
