@@ -1949,4 +1949,7 @@ export const EN = {
   "iš palydovinės nuotraukos": "from satellite imagery",
   "Naujų gatvių ar šaligatvių šioje srityje nerasta.": "No new streets or sidewalks found in this area.",
   "Juodraščio paruošti nepavyko: {e}": "Failed to prepare the draft: {e}",
+  "Jei nuotrauka žemėlapyje padėta ne ta kryptimi": "If the photo is placed the wrong way round on the map",
+  "Pasukti 180°": "Rotate 180°",
+  "Nuotrauka pasukta 180°.": "Photo rotated 180°.",
 };

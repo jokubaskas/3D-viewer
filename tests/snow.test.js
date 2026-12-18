@@ -110,3 +110,21 @@ test('normalizeTerritory – savi ruožų id išlaikomi (rezultatai į juos rodo
   const t2 = normalizeTerritory({ type: 'FeatureCollection', features: [L(5), L(5), L(2), L('x')] });
   assert.deepEqual(t2.features.map((f) => f.id), [5, 1, 2, 3]);
 });
+
+test('gimbalo kryptis drono atžvilgiu (Anzu): pirmyn–atgal skrydis neapverčia nuotraukų', async () => {
+  const { headingOf, yawRelative } = await import('../src/snow/geo.js');
+  // DJI: gimbalas nuo šiaurės, sutampa su dronu
+  const dji = [{ yaw: 90, gimbalYaw: 90.4, gimbalPitch: -90 }, { yaw: -90, gimbalYaw: -89.6, gimbalPitch: -90 }];
+  assert.equal(yawRelative(dji), false);
+  assert.equal(headingOf(dji[1]), 270.4);
+  // Anzu: gimbalas ~0 (drono atžvilgiu), dronas skrenda 12° ir 192°
+  const anzu = [{ yaw: 12, gimbalYaw: 0, gimbalPitch: -90 }, { yaw: -168, gimbalYaw: 0.2, gimbalPitch: -90 }, { yaw: 12, gimbalYaw: 0, gimbalPitch: -90 }];
+  assert.equal(yawRelative(anzu), true);
+  for (const m of anzu) m.yawRel = true;
+  assert.equal(headingOf(anzu[0]), 12);
+  assert.ok(Math.abs(headingOf(anzu[1]) - 192.2) < 1e-9);
+  // Dronas visą laiką į šiaurę, gimbalas 0 – neaišku, laikoma absoliučia (tas pats rezultatas)
+  assert.equal(yawRelative([{ yaw: 1, gimbalYaw: 0 }, { yaw: 2, gimbalYaw: 0 }]), false);
+  // Rankinis pasukimas
+  assert.equal(headingOf({ ...anzu[0], rotFix: 180 }), 192);
+});
